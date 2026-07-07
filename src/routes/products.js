@@ -4,6 +4,7 @@ import Product from '../models/Product.js';
 import Image from '../models/Image.js';
 import { protect, adminOnly } from '../middleware/auth.js';
 import { upload } from '../middleware/upload.js';
+import { uploadBuffer, isConfigured, destroyByUrl } from '../services/cloudinary.js';
 
 async function compress(buffer) {
   return sharp(buffer)
@@ -152,10 +153,12 @@ router.delete('/:id/images', protect, adminOnly, async (req, res) => {
   try {
     const { url } = req.body;
 
-    // Extract Image _id from /api/images/:id and delete from MongoDB
+    // Delete the underlying image too: Cloudinary for new URLs, MongoDB for old ones.
     const match = url && url.match(/\/api\/images\/([a-f\d]{24})$/i);
     if (match) {
       try { await Image.findByIdAndDelete(match[1]); } catch (e) {}
+    } else if (url && url.includes('res.cloudinary.com')) {
+      await destroyByUrl(url); // best-effort
     }
 
     const product = await Product.findByIdAndUpdate(
@@ -169,21 +172,17 @@ router.delete('/:id/images', protect, adminOnly, async (req, res) => {
   }
 });
 
-// POST /api/products/:id/upload  (admin) — save to MongoDB, store /api/images/:id URL
+// POST /api/products/:id/upload  (admin) — compress → Cloudinary (MongoDB fallback)
 router.post('/:id/upload', protect, adminOnly, upload.array('images', 10), async (req, res) => {
   try {
-    const saved = await Promise.all(
+    const urls = await Promise.all(
       req.files.map(async f => {
         const compressed = await compress(f.buffer);
-        return Image.create({
-          data:        compressed,
-          contentType: 'image/jpeg',
-          filename:    f.originalname,
-          size:        compressed.length,
-        });
+        if (isConfigured()) return uploadBuffer(compressed, 'susvibez/products');
+        const img = await Image.create({ data: compressed, contentType: 'image/jpeg', filename: f.originalname, size: compressed.length });
+        return `/api/images/${img._id}`;
       })
     );
-    const urls = saved.map(img => `/api/images/${img._id}`);
     const product = await Product.findByIdAndUpdate(
       req.params.id,
       { $push: { images: { $each: urls } } },
