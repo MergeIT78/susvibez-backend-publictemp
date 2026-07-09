@@ -27,6 +27,7 @@ router.post('/create-intent', async (req, res) => {
       clientSecret: paymentIntent.client_secret,
       paymentIntentId: paymentIntent.id,
       amount: priced.total,        // authoritative — show this to the customer
+      shipping: priced.shipping,   // included in `amount`
       currency: priced.currency,
     });
   } catch (err) {

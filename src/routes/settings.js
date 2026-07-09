@@ -28,6 +28,8 @@ router.get('/public', async (req, res) => {
       storeName: s.storeName,
       productDefaults: s.productDefaults,
       heroImage: s.heroImage,
+      freeShippingThreshold: s.freeShippingThreshold,
+      standardShippingRate: s.standardShippingRate,
       homepageBanner: s.homepageBanner,
       featuredImage1: s.featuredImage1,
       featuredImage2: s.featuredImage2,

@@ -1,5 +1,6 @@
 import Product from '../models/Product.js';
 import Coupon from '../models/Coupon.js';
+import Settings from '../models/Settings.js';
 
 const EUR_RATE = 0.92; // real USD→EUR conversion ($28.99 → €26.67); fixed so charge == displayed price. Mirrors the storefront's Currency module
 
@@ -75,6 +76,16 @@ export async function priceOrder({ items, couponCode, country, currency, checkSt
     }
   }
 
-  const total = +Math.max(0, subtotal - discount).toFixed(2);
-  return { lineItems, subtotal, discount, total, currency: cur, coupon };
+  // Shipping — free at/above the threshold, flat rate below it. Values come from
+  // Settings (admin → Shipping) in USD; converted for EUR orders so the charged
+  // amount always matches the displayed one.
+  const s = await Settings.findOne({ key: 'store' }).lean();
+  const fx = cur === 'EUR' ? EUR_RATE : 1;
+  const threshold = +(((s?.freeShippingThreshold ?? 75)) * fx).toFixed(2);
+  const rate = +(((s?.standardShippingRate ?? 6.99)) * fx).toFixed(2);
+  const afterDiscount = +Math.max(0, subtotal - discount).toFixed(2);
+  const shipping = afterDiscount >= threshold ? 0 : rate;
+
+  const total = +(afterDiscount + shipping).toFixed(2);
+  return { lineItems, subtotal, discount, shipping, total, currency: cur, coupon };
 }

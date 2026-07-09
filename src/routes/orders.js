@@ -56,6 +56,7 @@ router.post('/', async (req, res) => {
       user: userId || null,
       subtotal: priced.subtotal,
       discount: priced.discount,
+      shipping: priced.shipping,
       total: priced.total,
       stripePaymentIntentId: stripePaymentIntentId || '',
       stripeReceiptUrl,
