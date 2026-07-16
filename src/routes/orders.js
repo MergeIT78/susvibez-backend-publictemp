@@ -282,4 +282,80 @@ router.get('/stats/dashboard', protect, adminOnly, async (req, res) => {
   }
 });
 
+// GET /api/orders/stats/analytics?days=30  (admin) — rich analytics (Phase 1: from Orders/Products)
+router.get('/stats/analytics', protect, adminOnly, async (req, res) => {
+  try {
+    const days = Math.min(Math.max(Number(req.query.days) || 30, 1), 365);
+    const DAY = 86400000;
+    const now = new Date();
+    const from = new Date(now.getTime() - days * DAY);
+    const prevFrom = new Date(now.getTime() - 2 * days * DAY);
+    const paidIn = (a, b) => ({ paymentStatus: 'paid', createdAt: { $gte: a, $lt: b } });
+    const period = (a, b) => Order.aggregate([{ $match: paidIn(a, b) }, { $group: { _id: null, revenue: { $sum: '$total' }, orders: { $sum: 1 } } }]);
+    const itemsAgg = (sortField) => Order.aggregate([
+      { $match: paidIn(from, now) }, { $unwind: '$items' },
+      { $group: { _id: '$items.name', units: { $sum: '$items.quantity' }, revenue: { $sum: { $multiply: ['$items.price', '$items.quantity'] } } } },
+      { $sort: { [sortField]: -1 } }, { $limit: 8 },
+    ]);
+    const variantAgg = (field) => Order.aggregate([
+      { $match: paidIn(from, now) }, { $unwind: '$items' },
+      { $group: { _id: `$items.${field}`, units: { $sum: '$items.quantity' } } }, { $sort: { units: -1 } },
+    ]);
+
+    const [cur, prev, curAll, prevAll, curRef, prevRef, series, topSold, topRevenue, mostViewed, byCountry, byCurrency, coupons, colors, sizes, custCur, custPrev] = await Promise.all([
+      period(from, now), period(prevFrom, from),
+      Order.countDocuments({ createdAt: { $gte: from, $lt: now } }),
+      Order.countDocuments({ createdAt: { $gte: prevFrom, $lt: from } }),
+      Order.countDocuments({ paymentStatus: 'refunded', createdAt: { $gte: from, $lt: now } }),
+      Order.countDocuments({ paymentStatus: 'refunded', createdAt: { $gte: prevFrom, $lt: from } }),
+      Order.aggregate([{ $match: paidIn(from, now) }, { $group: { _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt' } }, revenue: { $sum: '$total' } } }]),
+      itemsAgg('units'), itemsAgg('revenue'),
+      Product.find().sort({ viewCount: -1 }).limit(8).select('name viewCount soldCount').lean(),
+      Order.aggregate([{ $match: { ...paidIn(from, now), 'shippingAddress.country': { $nin: [null, ''] } } }, { $group: { _id: '$shippingAddress.country', revenue: { $sum: '$total' }, orders: { $sum: 1 } } }, { $sort: { revenue: -1 } }, { $limit: 8 }]),
+      Order.aggregate([{ $match: paidIn(from, now) }, { $group: { _id: '$currency', revenue: { $sum: '$total' }, orders: { $sum: 1 } } }]),
+      Order.aggregate([{ $match: { ...paidIn(from, now), couponCode: { $nin: [null, ''] } } }, { $group: { _id: '$couponCode', uses: { $sum: 1 }, revenue: { $sum: '$total' }, discount: { $sum: '$discount' } } }, { $sort: { uses: -1 } }, { $limit: 8 }]),
+      variantAgg('color'), variantAgg('size'),
+      Order.distinct('user', paidIn(from, now)), Order.distinct('user', paidIn(prevFrom, from)),
+    ]);
+
+    const cRev = cur[0]?.revenue || 0, cOrd = cur[0]?.orders || 0, pRev = prev[0]?.revenue || 0, pOrd = prev[0]?.orders || 0;
+    const pct = (c, p) => p > 0 ? +(((c - p) / p) * 100).toFixed(1) : (c > 0 ? 100 : 0);
+    const aov = cOrd ? +(cRev / cOrd).toFixed(2) : 0, pAov = pOrd ? +(pRev / pOrd).toFixed(2) : 0;
+    const refRate = curAll ? +((curRef / curAll) * 100).toFixed(1) : 0, pRefRate = prevAll ? +((prevRef / prevAll) * 100).toFixed(1) : 0;
+    const custN = custCur.filter(Boolean).length, pCustN = custPrev.filter(Boolean).length;
+
+    const smap = Object.fromEntries(series.map(s => [s._id, s.revenue]));
+    const revenueSeries = [];
+    for (let i = days - 1; i >= 0; i--) {
+      const key = new Date(now.getTime() - i * DAY).toISOString().slice(0, 10);
+      revenueSeries.push({ date: key, revenue: Math.round((smap[key] || 0) * 100) / 100 });
+    }
+
+    res.json({
+      range: { days, from, to: now },
+      currency: byCurrency.sort((a, b) => b.revenue - a.revenue)[0]?._id || 'USD',
+      kpis: {
+        revenue: { value: +cRev.toFixed(2), deltaPct: pct(cRev, pRev) },
+        orders: { value: cOrd, deltaPct: pct(cOrd, pOrd) },
+        aov: { value: aov, deltaPct: pct(aov, pAov) },
+        customers: { value: custN, deltaPct: pct(custN, pCustN) },
+        refundRate: { value: refRate, deltaPct: +(refRate - pRefRate).toFixed(1) },
+      },
+      revenueSeries,
+      topSold: topSold.map(t => ({ name: t._id, units: t.units, revenue: +t.revenue.toFixed(2) })),
+      topRevenue: topRevenue.map(t => ({ name: t._id, units: t.units, revenue: +t.revenue.toFixed(2) })),
+      mostViewed: mostViewed.map(p => ({ name: p.name, views: p.viewCount || 0, sold: p.soldCount || 0, viewToSale: p.viewCount ? +(((p.soldCount || 0) / p.viewCount) * 100).toFixed(1) : 0 })),
+      byCountry: byCountry.map(c => ({ country: c._id, revenue: +c.revenue.toFixed(2), orders: c.orders })),
+      byCurrency: byCurrency.map(c => ({ currency: c._id, revenue: +c.revenue.toFixed(2), orders: c.orders })),
+      coupons: coupons.map(c => ({ code: c._id, uses: c.uses, revenue: +c.revenue.toFixed(2), discount: +c.discount.toFixed(2) })),
+      variants: {
+        colors: colors.filter(c => c._id).map(c => ({ name: c._id, units: c.units })),
+        sizes: sizes.filter(c => c._id).map(c => ({ name: c._id, units: c.units })),
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
 export default router;
