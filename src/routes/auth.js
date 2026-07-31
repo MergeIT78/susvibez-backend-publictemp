@@ -14,7 +14,7 @@ router.post('/register', async (req, res) => {
     const exists = await User.findOne({ email });
     if (exists) return res.status(400).json({ message: 'Email already registered' });
     const user = await User.create({ email, password, firstName, lastName });
-    res.status(201).json({ token: signToken(user._id), user: { id: user._id, email: user.email, firstName: user.firstName, lastName: user.lastName, role: user.role } });
+    res.status(201).json({ token: signToken(user._id), user: { id: user._id, _id: user._id, email: user.email, firstName: user.firstName, lastName: user.lastName, role: user.role } });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -28,7 +28,7 @@ router.post('/login', async (req, res) => {
     if (!user || !(await user.comparePassword(password))) {
       return res.status(401).json({ message: 'Invalid credentials' });
     }
-    res.json({ token: signToken(user._id), user: { id: user._id, email: user.email, firstName: user.firstName, lastName: user.lastName, role: user.role } });
+    res.json({ token: signToken(user._id), user: { id: user._id, _id: user._id, email: user.email, firstName: user.firstName, lastName: user.lastName, role: user.role } });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -37,7 +37,7 @@ router.post('/login', async (req, res) => {
 // GET /api/auth/me
 router.get('/me', protect, (req, res) => {
   const u = req.user;
-  res.json({ id: u._id, email: u.email, firstName: u.firstName, lastName: u.lastName, role: u.role });
+  res.json({ id: u._id, _id: u._id, email: u.email, firstName: u.firstName, lastName: u.lastName, role: u.role });
 });
 
 // PUT /api/auth/profile
@@ -50,7 +50,7 @@ router.put('/profile', protect, async (req, res) => {
     if (lastName  !== undefined) user.lastName  = lastName;
     if (password) user.password = password;
     await user.save();
-    res.json({ user: { id: user._id, email: user.email, firstName: user.firstName, lastName: user.lastName, role: user.role } });
+    res.json({ user: { id: user._id, _id: user._id, email: user.email, firstName: user.firstName, lastName: user.lastName, role: user.role } });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }

@@ -1,4 +1,5 @@
 import express from 'express';
+import jwt from 'jsonwebtoken';
 import Order from '../models/Order.js';
 import Product from '../models/Product.js';
 import Coupon from '../models/Coupon.js';
@@ -18,13 +19,29 @@ router.post('/', async (req, res) => {
   try {
     const {
       items, shippingAddress, couponCode, currency, country,
-      guestEmail, userId, stripePaymentIntentId,
+      guestEmail, stripePaymentIntentId,
     } = req.body;
 
     // 1. Recompute pricing from the database. Stock was already validated at
     //    create-intent (pre-charge); don't reject a paid order on a stock race —
     //    decrement below may go negative and is reconciled in the admin.
     const priced = await priceOrder({ items, couponCode, country, currency, checkStock: false });
+
+    // One PaymentIntent backs exactly one order — reject replays before any writes.
+    if (stripePaymentIntentId && await Order.exists({ stripePaymentIntentId })) {
+      return res.status(409).json({ message: 'This payment is already attached to an order' });
+    }
+
+    // Resolve the buyer from the Bearer token only — a client-sent userId is
+    // ignored (logged-in storefront requests always carry the token via js/api.js,
+    // and trusting a bare id would let anyone attach orders to another account).
+    let buyerId = null;
+    const token = req.headers.authorization?.split(' ')[1];
+    if (token) {
+      try { buyerId = jwt.verify(token, process.env.JWT_SECRET).id; } catch { /* guest with a stale token */ }
+    }
+    const shipEmail = typeof shippingAddress?.email === 'string' ? shippingAddress.email.toLowerCase().trim()
+                    : typeof guestEmail === 'string' ? guestEmail.toLowerCase().trim() : '';
 
     // 2. Verify the payment with Stripe before trusting "paid"
     let paymentStatus = 'pending';
@@ -46,14 +63,22 @@ router.post('/', async (req, res) => {
       } catch { /* receipt is best-effort */ }
     }
 
+    // Link to an existing account by shipping email — only for verified-paid
+    // orders, so an unauthenticated caller can't plant free orders in someone
+    // else's history just by knowing their email address.
+    if (!buyerId && paymentStatus === 'paid' && shipEmail) {
+      const buyer = await User.findOne({ email: shipEmail }).select('_id');
+      if (buyer) buyerId = buyer._id;
+    }
+
     // 3. Create the order from server-computed values
     const order = await Order.create({
       items: priced.lineItems,
       shippingAddress,
       couponCode: priced.coupon ? priced.coupon.code : '',
       currency: priced.currency,
-      guestEmail: guestEmail || '',
-      user: userId || null,
+      guestEmail: (typeof guestEmail === 'string' ? guestEmail : '') || (buyerId ? '' : shipEmail),
+      user: buyerId || null,
       subtotal: priced.subtotal,
       discount: priced.discount,
       shipping: priced.shipping,
@@ -79,14 +104,17 @@ router.post('/', async (req, res) => {
     }
 
     // 6. Attach to the user's account
-    if (userId) await User.findByIdAndUpdate(userId, { $push: { orders: order._id } });
+    if (buyerId) await User.findByIdAndUpdate(buyerId, { $push: { orders: order._id } });
 
     // 7. One confirmation email (deduped against the Stripe webhook)
     if (paymentStatus === 'paid') {
       await sendConfirmationOnce(order._id, { receiptUrl: stripeReceiptUrl });
     }
 
-    res.status(201).json(order);
+    // Public endpoint — don't echo the linked account id back to the caller
+    const out = order.toObject();
+    delete out.user;
+    res.status(201).json(out);
   } catch (err) {
     res.status(400).json({ message: err.message });
   }

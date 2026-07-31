@@ -7,7 +7,7 @@ const router = express.Router();
 const FIELDS = [
   'storeName', 'storeEmail', 'defaultCurrency', 'taxRate', 'storeUrl', 'adminUrl',
   'freeShippingThreshold', 'standardShippingRate', 'expressShippingRate',
-  'heroImage', 'homepageBanner', 'featuredImage1', 'featuredImage2', 'homepageReviewMode',
+  'heroImage', 'homepageBanner', 'featuredImage1', 'featuredImage2', 'homepageReviewMode', 'scratchEnabled',
   'notifyNewOrder', 'notifyOrderShipped', 'notifyLowStock', 'notifyNewUser', 'notifyCouponUsed',
 ];
 
@@ -34,6 +34,7 @@ router.get('/public', async (req, res) => {
       featuredImage1: s.featuredImage1,
       featuredImage2: s.featuredImage2,
       homepageReviewMode: s.homepageReviewMode,
+      scratchEnabled: s.scratchEnabled === true,
     });
   } catch (err) {
     res.status(500).json({ message: err.message });

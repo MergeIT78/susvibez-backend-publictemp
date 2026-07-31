@@ -6,7 +6,7 @@ const settingsSchema = new mongoose.Schema({
 
   // General
   storeName: { type: String, default: 'SusVibez' },
-  storeEmail: { type: String, default: 'hello@susvibez.com' },
+  storeEmail: { type: String, default: 'support@susvibez.com' },
   defaultCurrency: { type: String, default: 'USD' },
   taxRate: { type: Number, default: 0 },
   storeUrl: { type: String, default: 'https://susvibez.com' },
@@ -23,6 +23,7 @@ const settingsSchema = new mongoose.Schema({
   featuredImage1: { type: String, default: '' },             // left "featured" banner panel
   featuredImage2: { type: String, default: '' },             // right "featured" banner panel
   homepageReviewMode: { type: String, default: 'auto5' },    // 'auto5' = only 5-star reviews | 'manual' = featuredInCarousel reviews
+  scratchEnabled: { type: Boolean, default: false },         // welcome-gift scratch popup (off for launch; re-enable from admin)
 
   // Notifications
   notifyNewOrder: { type: Boolean, default: true },

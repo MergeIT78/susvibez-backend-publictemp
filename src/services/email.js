@@ -36,9 +36,9 @@ function footerBlock() {
   return `
     <tr>
       <td style="background:#f9f9f9;padding:24px 40px;text-align:center;border-top:1px solid #eee">
-        <p style="margin:0 0 8px;font-size:13px;color:#888">Questions? Reply to this email or visit</p>
+        <p style="margin:0 0 8px;font-size:13px;color:#888">Questions? Email us at <a href="mailto:support@susvibez.com" style="color:#000;font-weight:700">support@susvibez.com</a> or visit</p>
         <a href="https://susvibez.com" style="color:#000;font-weight:700;font-size:13px">susvibez.com</a>
-        <p style="margin:16px 0 0;font-size:11px;color:#bbb">© 2025 SusVibez. All rights reserved.</p>
+        <p style="margin:16px 0 0;font-size:11px;color:#bbb">© ${new Date().getFullYear()} SusVibez. All rights reserved.</p>
       </td>
     </tr>`;
 }
@@ -137,6 +137,7 @@ export async function sendOrderConfirmation(order) {
 
   await transporter.sendMail({
     from: `"SusVibez" <${process.env.EMAIL_USER}>`,
+    replyTo: process.env.SUPPORT_EMAIL || 'support@susvibez.com',
     to: customerEmail,
     subject: `Order Confirmed #${orderNumber} — SusVibez`,
     html,
@@ -233,6 +234,7 @@ export async function sendShippingConfirmation(order) {
 
   await transporter.sendMail({
     from: `"SusVibez" <${process.env.EMAIL_USER}>`,
+    replyTo: process.env.SUPPORT_EMAIL || 'support@susvibez.com',
     to: customerEmail,
     subject: `Your order #${orderNumber} has shipped! 🚚 — SusVibez`,
     html,
