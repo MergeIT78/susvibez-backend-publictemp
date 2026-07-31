@@ -50,7 +50,8 @@ const orderSchema = new mongoose.Schema({
   trackingCarrier: { type: String, default: '' },
   adminNotes: { type: String, default: '' },
   shippedAt: { type: Date, default: null },
-  confirmationSentAt: { type: Date, default: null } // guards against duplicate confirmation emails
+  confirmationSentAt: { type: Date, default: null }, // guards against duplicate confirmation emails
+  shippingEmailSentAt: { type: Date, default: null } // set when the AWB email actually went out
 }, { timestamps: true });
 
 orderSchema.pre('save', function (next) {

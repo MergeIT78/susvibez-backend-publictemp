@@ -162,9 +162,24 @@ router.get('/:id', protect, async (req, res) => {
 });
 
 // PUT /api/orders/:id  (admin — update status)
+// Whitelisted: this route must not bypass the fulfill flow or touch money fields.
 router.put('/:id', protect, adminOnly, async (req, res) => {
   try {
-    const order = await Order.findByIdAndUpdate(req.params.id, req.body, { new: true });
+    const ALLOWED = ['fulfillmentStatus', 'paymentStatus', 'adminNotes', 'notes'];
+    const updates = {};
+    for (const k of ALLOWED) if (req.body[k] !== undefined) updates[k] = req.body[k];
+
+    // "shipped" must go through /fulfill (tracking + customer email) — allow it
+    // here only when the order already has a tracking number.
+    if (updates.fulfillmentStatus === 'shipped') {
+      const existing = await Order.findById(req.params.id).select('trackingNumber');
+      if (!existing) return res.status(404).json({ message: 'Order not found' });
+      if (!existing.trackingNumber) {
+        return res.status(400).json({ message: 'Use the Fulfill button to ship — it records the AWB and emails the customer.' });
+      }
+    }
+
+    const order = await Order.findByIdAndUpdate(req.params.id, { $set: updates }, { new: true });
     if (!order) return res.status(404).json({ message: 'Order not found' });
     res.json(order);
   } catch (err) {
@@ -175,19 +190,29 @@ router.put('/:id', protect, adminOnly, async (req, res) => {
 // POST /api/orders/:id/fulfill  (admin — ship order + send AWB email)
 router.post('/:id/fulfill', protect, adminOnly, async (req, res) => {
   try {
-    const { trackingNumber, trackingCarrier, adminNotes } = req.body;
-    const order = await Order.findByIdAndUpdate(
-      req.params.id,
-      {
-        trackingNumber: trackingNumber || '',
-        trackingCarrier: trackingCarrier || '',
-        adminNotes: adminNotes || '',
-        fulfillmentStatus: 'shipped',
-        shippedAt: new Date(),
-      },
-      { new: true }
-    );
-    if (!order) return res.status(404).json({ message: 'Order not found' });
+    const { trackingNumber, trackingCarrier, adminNotes, resendEmail } = req.body;
+    if (!trackingNumber || !String(trackingNumber).trim()) {
+      return res.status(400).json({ message: 'AWB / tracking number is required' });
+    }
+    const existing = await Order.findById(req.params.id).select('shippedAt shippingEmailSentAt');
+    if (!existing) return res.status(404).json({ message: 'Order not found' });
+
+    const updates = {
+      trackingNumber: String(trackingNumber).trim(),
+      trackingCarrier: trackingCarrier || '',
+      fulfillmentStatus: 'shipped',
+    };
+    if (adminNotes !== undefined) updates.adminNotes = adminNotes; // don't blank an existing note
+    if (!existing.shippedAt) updates.shippedAt = new Date();       // keep the original ship date on edits
+
+    const order = await Order.findByIdAndUpdate(req.params.id, { $set: updates }, { new: true });
+
+    // First fulfill always emails; later edits only when explicitly asked to resend.
+    const shouldEmail = !existing.shippingEmailSentAt || resendEmail === true;
+    let emailSent = false;
+    if (!shouldEmail) {
+      return res.json({ order, emailSent: false, emailSkipped: true });
+    }
 
     // Send shipping email
     try {
@@ -211,16 +236,20 @@ router.post('/:id/fulfill', protect, adminOnly, async (req, res) => {
           totalAmount: order.total,
           currency: order.currency,
           shippingAddress,
-          trackingNumber,
-          trackingCarrier,
-          adminNotes,
+          trackingNumber: order.trackingNumber,
+          trackingCarrier: order.trackingCarrier,
+          adminNotes: order.adminNotes,
         });
+        emailSent = true;
+        await Order.updateOne({ _id: order._id }, { $set: { shippingEmailSentAt: new Date() } });
       }
     } catch (emailErr) {
       console.error('📧 Shipping email failed (non-fatal):', emailErr.message);
     }
 
-    res.json(order);
+    // emailSent:false here means the send FAILED (or no address) — the admin UI
+    // must surface that instead of claiming success.
+    res.json({ order, emailSent });
   } catch (err) {
     res.status(400).json({ message: err.message });
   }

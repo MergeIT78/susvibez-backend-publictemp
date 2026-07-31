@@ -1,24 +1,35 @@
 import nodemailer from 'nodemailer';
 
-const transporter = nodemailer.createTransport({
-  host: 'mail.privateemail.com',
-  port: 587,
-  secure: false,
-  auth: {
-    user: process.env.EMAIL_USER,
-    pass: process.env.EMAIL_PASS,
-  },
-});
+// Created lazily so env vars are read AFTER dotenv.config() has run — ESM
+// static imports evaluate this module before index.js's body executes.
+let _transporter = null;
+function transporter() {
+  if (!_transporter) {
+    _transporter = nodemailer.createTransport({
+      host: 'mail.privateemail.com',
+      port: 587,
+      secure: false,
+      auth: {
+        user: process.env.EMAIL_USER,
+        pass: process.env.EMAIL_PASS,
+      },
+    });
+  }
+  return _transporter;
+}
 
+// URL prefixes verified live 2026-07-31 — the AWB is appended at the end and
+// the carrier page auto-runs the lookup. Keep in sync with the copy in
+// susvibez-admin/frontend/src/pages/Orders.jsx.
 const CARRIER_TRACKING = {
-  'Fan Courier':  'https://www.fancourier.ro/en/awb-tracking/?awb=',
-  'Cargus':       'https://www.cargus.ro/tracking-romanian/?awb=',
-  'DPD':          'https://tracking.dpd.de/status/en_US/parcel/',
-  'GLS':          'https://gls-group.eu/track/',
-  'DHL':          'https://www.dhl.com/en/express/tracking.html?AWB=',
+  'Fan Courier':  'https://www.fancourier.ro/en/awb-track/?awb=',
+  'Cargus':       'https://www.cargus.ro/personal/urmareste-coletul/?tracking_number=',
+  'DPD':          'https://tracking.dpd.ro/?language=en&shipmentNumber=',
+  'GLS':          'https://gls-group.com/GROUP/en/parcel-tracking/?match=',
+  'DHL':          'https://www.dhl.com/track?tracking-id=',
   'UPS':          'https://www.ups.com/track?tracknum=',
-  'FedEx':        'https://www.fedex.com/apps/fedextrack/?tracknumbers=',
-  'Sameday':      'https://www.sameday.ro/en/awb-tracking/?awb=',
+  'FedEx':        'https://www.fedex.com/fedextrack/?trknbr=',
+  'Sameday':      'https://sameday.ro/status-colet/?lang=en&awb=',
 };
 
 // ── Shared helpers ──────────────────────────────────────
@@ -135,7 +146,7 @@ export async function sendOrderConfirmation(order) {
 
   const html = wrapEmail(bodyRows);
 
-  await transporter.sendMail({
+  await transporter().sendMail({
     from: `"SusVibez" <${process.env.EMAIL_USER}>`,
     replyTo: process.env.SUPPORT_EMAIL || 'support@susvibez.com',
     to: customerEmail,
@@ -232,7 +243,7 @@ export async function sendShippingConfirmation(order) {
 
   const html = wrapEmail(bodyRows);
 
-  await transporter.sendMail({
+  await transporter().sendMail({
     from: `"SusVibez" <${process.env.EMAIL_USER}>`,
     replyTo: process.env.SUPPORT_EMAIL || 'support@susvibez.com',
     to: customerEmail,
