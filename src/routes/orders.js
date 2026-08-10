@@ -187,6 +187,36 @@ router.put('/:id', protect, adminOnly, async (req, res) => {
   }
 });
 
+// DELETE /api/orders/:id  (admin — remove an order record)
+//
+// Intended for cleaning up test/junk orders that would otherwise skew revenue and the
+// analytics for good. It only removes OUR record: it does NOT refund the customer — money
+// is moved in the Stripe dashboard, never here — and the admin UI says so before asking to
+// confirm. Stock and soldCount are reversed on a best-effort basis so the catalogue numbers
+// stay honest; a junk order with no valid product ref simply has nothing to reverse.
+router.delete('/:id', protect, adminOnly, async (req, res) => {
+  try {
+    const order = await Order.findById(req.params.id);
+    if (!order) return res.status(404).json({ message: 'Order not found' });
+
+    for (const li of (order.items || [])) {
+      if (!li.product) continue;   // test rows carry an empty product ref
+      await Product.updateOne(
+        { _id: li.product },
+        { $inc: { soldCount: -li.quantity, 'variants.$[v].sizes.$[s].stock': li.quantity } },
+        { arrayFilters: [{ 'v.color': li.color }, { 's.size': li.size }] }
+      ).catch(() => { /* variant/size may no longer exist — non-fatal */ });
+    }
+
+    if (order.user) await User.findByIdAndUpdate(order.user, { $pull: { orders: order._id } }).catch(() => {});
+    await Order.deleteOne({ _id: order._id });
+
+    res.json({ message: 'Order deleted', orderNumber: order.orderNumber });
+  } catch (err) {
+    res.status(400).json({ message: err.message });
+  }
+});
+
 // POST /api/orders/:id/fulfill  (admin — ship order + send AWB email)
 router.post('/:id/fulfill', protect, adminOnly, async (req, res) => {
   try {
