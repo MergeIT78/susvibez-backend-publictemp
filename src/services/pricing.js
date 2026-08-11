@@ -2,7 +2,10 @@ import Product from '../models/Product.js';
 import Coupon from '../models/Coupon.js';
 import Settings from '../models/Settings.js';
 
-const EUR_RATE = 0.92; // real USD→EUR conversion ($28.99 → €26.67); fixed so charge == displayed price. Mirrors the storefront's Currency module
+// Real USD→EUR conversion ($28.99 → €26.67); fixed so charge == displayed price.
+// Mirrors the storefront's Currency module. Exported so reporting can normalise EUR order
+// totals back to USD — importing it keeps ONE source of truth rather than a third copy.
+export const EUR_RATE = 0.92;
 
 // Unit price replicating the storefront's Currency.getPrice() + sale logic,
 // so the amount we charge always matches what the customer saw.

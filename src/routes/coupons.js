@@ -89,7 +89,11 @@ router.post('/', protect, adminOnly, async (req, res) => {
 // PUT /api/coupons/:id  (admin)
 router.put('/:id', protect, adminOnly, async (req, res) => {
   try {
-    const coupon = await Coupon.findByIdAndUpdate(req.params.id, req.body, { new: true });
+    // usedCount is incremented by real orders — never let the edit form write back the value
+    // it happened to load, or every redemption since then is erased.
+    const body = { ...req.body };
+    delete body.usedCount; delete body._id; delete body.__v;
+    const coupon = await Coupon.findByIdAndUpdate(req.params.id, body, { new: true });
     res.json(coupon);
   } catch (err) {
     res.status(400).json({ message: err.message });

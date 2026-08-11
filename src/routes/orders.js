@@ -7,7 +7,7 @@ import User from '../models/User.js';
 import { protect, adminOnly } from '../middleware/auth.js';
 import { sendShippingConfirmation } from '../services/email.js';
 import { getStripe } from '../services/stripe.js';
-import { priceOrder } from '../services/pricing.js';
+import { priceOrder, EUR_RATE } from '../services/pricing.js';
 import { sendConfirmationOnce } from '../services/orderEmail.js';
 
 const router = express.Router();
@@ -123,9 +123,23 @@ router.post('/', async (req, res) => {
 // GET /api/orders  (admin)
 router.get('/', protect, adminOnly, async (req, res) => {
   try {
-    const { limit = 50, page = 1, status } = req.query;
+    const { limit = 50, page = 1, status, search } = req.query;
     const filter = {};
     if (status) filter.fulfillmentStatus = status;
+    // Free-text lookup so "where is SV-XXXX?" / "what did this customer order?" is one query
+    // instead of paging. Escaped — an admin pasting an order number with regex characters in it
+    // must not become a pattern.
+    if (search && String(search).trim()) {
+      const rx = new RegExp(String(search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      filter.$or = [
+        { orderNumber: rx },
+        { guestEmail: rx },
+        { 'shippingAddress.email': rx },
+        { 'shippingAddress.firstName': rx },
+        { 'shippingAddress.lastName': rx },
+        { trackingNumber: rx },
+      ];
+    }
     const skip = (Number(page) - 1) * Number(limit);
     const [orders, total] = await Promise.all([
       Order.find(filter).sort({ createdAt: -1 }).skip(skip).limit(Number(limit)).populate('user', 'email firstName lastName'),
@@ -285,12 +299,19 @@ router.post('/:id/fulfill', protect, adminOnly, async (req, res) => {
   }
 });
 
+// Orders are stored in the currency they were CHARGED in, so summing `total` across a mixed
+// USD/EUR collection produces a meaningless number (a €26.67 order counted as 26.67 "dollars"
+// understates it by ~8%). Every revenue figure the CRM shows is therefore reported in USD:
+// this stage projects `totalUsd`, and the aggregations sum that instead of `$total`.
+// EUR_RATE is imported from pricing.js — the same constant the charge itself uses.
+const TO_USD = { $addFields: { totalUsd: { $cond: [{ $eq: ['$currency', 'EUR'] }, { $divide: ['$total', EUR_RATE] }, '$total'] } } };
+
 // GET /api/orders/stats/overview  (admin)
 router.get('/stats/overview', protect, adminOnly, async (req, res) => {
   try {
     const [totalOrders, revenue, pending] = await Promise.all([
       Order.countDocuments(),
-      Order.aggregate([{ $group: { _id: null, total: { $sum: '$total' } } }]),
+      Order.aggregate([TO_USD, { $group: { _id: null, total: { $sum: '$totalUsd' } } }]),
       Order.countDocuments({ fulfillmentStatus: 'unfulfilled' })
     ]);
     res.json({
@@ -316,11 +337,13 @@ router.get('/stats/dashboard', protect, adminOnly, async (req, res) => {
         Order.countDocuments({ fulfillmentStatus: 'unfulfilled' }),
         Order.aggregate([
           { $match: { paymentStatus: 'paid' } },
-          { $group: { _id: null, revenue: { $sum: '$total' }, count: { $sum: 1 } } },
+          TO_USD,
+          { $group: { _id: null, revenue: { $sum: '$totalUsd' }, count: { $sum: 1 } } },
         ]),
         Order.aggregate([
           { $match: { paymentStatus: 'paid', createdAt: { $gte: start } } },
-          { $group: { _id: { y: { $year: '$createdAt' }, m: { $month: '$createdAt' } }, revenue: { $sum: '$total' } } },
+          TO_USD,
+          { $group: { _id: { y: { $year: '$createdAt' }, m: { $month: '$createdAt' } }, revenue: { $sum: '$totalUsd' } } },
         ]),
         Order.aggregate([
           { $match: { 'shippingAddress.country': { $nin: [null, ''] } } },
@@ -378,7 +401,7 @@ router.get('/stats/analytics', protect, adminOnly, async (req, res) => {
     const from = new Date(now.getTime() - days * DAY);
     const prevFrom = new Date(now.getTime() - 2 * days * DAY);
     const paidIn = (a, b) => ({ paymentStatus: 'paid', createdAt: { $gte: a, $lt: b } });
-    const period = (a, b) => Order.aggregate([{ $match: paidIn(a, b) }, { $group: { _id: null, revenue: { $sum: '$total' }, orders: { $sum: 1 } } }]);
+    const period = (a, b) => Order.aggregate([{ $match: paidIn(a, b) }, TO_USD, { $group: { _id: null, revenue: { $sum: '$totalUsd' }, orders: { $sum: 1 } } }]);
     const itemsAgg = (sortField) => Order.aggregate([
       { $match: paidIn(from, now) }, { $unwind: '$items' },
       { $group: { _id: '$items.name', units: { $sum: '$items.quantity' }, revenue: { $sum: { $multiply: ['$items.price', '$items.quantity'] } } } },
@@ -395,12 +418,12 @@ router.get('/stats/analytics', protect, adminOnly, async (req, res) => {
       Order.countDocuments({ createdAt: { $gte: prevFrom, $lt: from } }),
       Order.countDocuments({ paymentStatus: 'refunded', createdAt: { $gte: from, $lt: now } }),
       Order.countDocuments({ paymentStatus: 'refunded', createdAt: { $gte: prevFrom, $lt: from } }),
-      Order.aggregate([{ $match: paidIn(from, now) }, { $group: { _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt' } }, revenue: { $sum: '$total' } } }]),
+      Order.aggregate([{ $match: paidIn(from, now) }, TO_USD, { $group: { _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt' } }, revenue: { $sum: '$totalUsd' } } }]),
       itemsAgg('units'), itemsAgg('revenue'),
       Product.find().sort({ viewCount: -1 }).limit(8).select('name viewCount soldCount').lean(),
-      Order.aggregate([{ $match: { ...paidIn(from, now), 'shippingAddress.country': { $nin: [null, ''] } } }, { $group: { _id: '$shippingAddress.country', revenue: { $sum: '$total' }, orders: { $sum: 1 } } }, { $sort: { revenue: -1 } }, { $limit: 8 }]),
+      Order.aggregate([{ $match: { ...paidIn(from, now), 'shippingAddress.country': { $nin: [null, ''] } } }, TO_USD, { $group: { _id: '$shippingAddress.country', revenue: { $sum: '$totalUsd' }, orders: { $sum: 1 } } }, { $sort: { revenue: -1 } }, { $limit: 8 }]),
       Order.aggregate([{ $match: paidIn(from, now) }, { $group: { _id: '$currency', revenue: { $sum: '$total' }, orders: { $sum: 1 } } }]),
-      Order.aggregate([{ $match: { ...paidIn(from, now), couponCode: { $nin: [null, ''] } } }, { $group: { _id: '$couponCode', uses: { $sum: 1 }, revenue: { $sum: '$total' }, discount: { $sum: '$discount' } } }, { $sort: { uses: -1 } }, { $limit: 8 }]),
+      Order.aggregate([{ $match: { ...paidIn(from, now), couponCode: { $nin: [null, ''] } } }, TO_USD, { $group: { _id: '$couponCode', uses: { $sum: 1 }, revenue: { $sum: '$totalUsd' }, discount: { $sum: '$discount' } } }, { $sort: { uses: -1 } }, { $limit: 8 }]),
       variantAgg('color'), variantAgg('size'),
       Order.distinct('user', paidIn(from, now)), Order.distinct('user', paidIn(prevFrom, from)),
     ]);

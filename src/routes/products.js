@@ -128,9 +128,16 @@ router.post('/', protect, adminOnly, async (req, res) => {
 });
 
 // PUT /api/products/:id  (admin)
+// Server-owned counters are stripped from the payload. The CRM edit form round-trips the whole
+// document it loaded, so saving would otherwise write back the soldCount/viewCount it saw at page
+// load — silently undoing every sale and view recorded by live traffic in between.
+const SERVER_OWNED = ['soldCount', 'viewCount', 'createdAt', 'updatedAt', '_id', '__v'];
+
 router.put('/:id', protect, adminOnly, async (req, res) => {
   try {
-    const product = await Product.findByIdAndUpdate(req.params.id, req.body, { new: true, runValidators: true });
+    const body = { ...req.body };
+    for (const k of SERVER_OWNED) delete body[k];
+    const product = await Product.findByIdAndUpdate(req.params.id, body, { new: true, runValidators: true });
     if (!product) return res.status(404).json({ message: 'Product not found' });
     res.json(product);
   } catch (err) {

@@ -54,6 +54,13 @@ const orderSchema = new mongoose.Schema({
   shippingEmailSentAt: { type: Date, default: null } // set when the AWB email actually went out
 }, { timestamps: true });
 
+// The admin list, the customer's history and every analytics aggregation sort or match on these.
+// Without them each one is a full collection scan — and /stats/analytics fires ~17 at once.
+orderSchema.index({ createdAt: -1 });                      // admin list
+orderSchema.index({ paymentStatus: 1, createdAt: -1 });    // every revenue/KPI aggregation
+orderSchema.index({ user: 1, createdAt: -1 });             // GET /orders/my
+orderSchema.index({ fulfillmentStatus: 1 });               // status filter + pending badge
+
 orderSchema.pre('save', function (next) {
   if (!this.orderNumber) {
     this.orderNumber = 'SV-' + Date.now().toString(36).toUpperCase();
