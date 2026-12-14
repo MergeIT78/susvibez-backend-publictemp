@@ -11,6 +11,26 @@ const orderItemSchema = new mongoose.Schema({
   quantity: { type: Number, default: 1 }
 }, { _id: false });
 
+// CRM timeline: one entry per status change (payment or fulfillment). `by` = admin email or 'system'.
+const statusHistorySchema = new mongoose.Schema({
+  at: { type: Date, default: Date.now },
+  field: { type: String, enum: ['payment', 'fulfillment'] },
+  from: String,
+  to: String,
+  by: { type: String, default: 'system' },
+}, { _id: false });
+
+// Every customer email we attempted for this order (automatic or manual).
+const emailLogSchema = new mongoose.Schema({
+  at: { type: Date, default: Date.now },
+  type: String,                                   // confirmation|processing|shipped|delivered|cancelled|refunded|custom
+  to: String,                                     // the real customer address (even when redirected in dev)
+  subject: String,
+  status: { type: String, enum: ['sent', 'failed', 'skipped'] },
+  error: { type: String, default: '' },
+  by: { type: String, default: 'system' },
+}, { _id: false });
+
 const orderSchema = new mongoose.Schema({
   orderNumber: { type: String, unique: true },
   user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
@@ -51,7 +71,25 @@ const orderSchema = new mongoose.Schema({
   adminNotes: { type: String, default: '' },
   shippedAt: { type: Date, default: null },
   confirmationSentAt: { type: Date, default: null }, // guards against duplicate confirmation emails
-  shippingEmailSentAt: { type: Date, default: null } // set when the AWB email actually went out
+  shippingEmailSentAt: { type: Date, default: null }, // set when the AWB email actually went out
+
+  // CRM: when each status was first reached. Orders older than these fields simply have them
+  // null; reporting falls back to createdAt (orders are only created after a verified payment).
+  paidAt: { type: Date, default: null },
+  processingAt: { type: Date, default: null },
+  deliveredAt: { type: Date, default: null },
+  cancelledAt: { type: Date, default: null },
+  refundedAt: { type: Date, default: null },
+
+  // Atomic "send at most once" claims for the automatic status emails (same pattern as
+  // confirmationSentAt; the shipped email reuses shippingEmailSentAt).
+  processingEmailSentAt: { type: Date, default: null },
+  deliveredEmailSentAt: { type: Date, default: null },
+  cancelledEmailSentAt: { type: Date, default: null },
+  refundedEmailSentAt: { type: Date, default: null },
+
+  statusHistory: { type: [statusHistorySchema], default: undefined },
+  emailLog: { type: [emailLogSchema], default: undefined },
 }, { timestamps: true });
 
 // The admin list, the customer's history and every analytics aggregation sort or match on these.
@@ -60,10 +98,19 @@ orderSchema.index({ createdAt: -1 });                      // admin list
 orderSchema.index({ paymentStatus: 1, createdAt: -1 });    // every revenue/KPI aggregation
 orderSchema.index({ user: 1, createdAt: -1 });             // GET /orders/my
 orderSchema.index({ fulfillmentStatus: 1 });               // status filter + pending badge
+orderSchema.index({ 'shippingAddress.email': 1 });         // CRM customer profile lookup
+orderSchema.index({ guestEmail: 1 });                      // CRM customer profile lookup (fallback email)
 
 orderSchema.pre('save', function (next) {
   if (!this.orderNumber) {
     this.orderNumber = 'SV-' + Date.now().toString(36).toUpperCase();
+  }
+  // Stamp the first status dates on creation (POST /orders creates paid orders directly in
+  // 'processing'). Only fills empty fields, never changes money or statuses.
+  if (this.isNew) {
+    const now = new Date();
+    if (this.paymentStatus === 'paid' && !this.paidAt) this.paidAt = now;
+    if (this.fulfillmentStatus === 'processing' && !this.processingAt) this.processingAt = now;
   }
   next();
 });

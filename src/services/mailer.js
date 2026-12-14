@@ -1,0 +1,63 @@
+// Delivery rules for every customer email (forma.md C):
+//  - EMAIL_REDIRECT_TO set  -> the mail goes ONLY there, subject prefixed "[TEST → <real recipient>]".
+//  - EMAIL_USER missing     -> nothing is sent; the HTML is written to tmp/outbox/ and the status is 'skipped'.
+//  - otherwise              -> SMTP (same server as services/email.js).
+// Returns { status: 'sent'|'failed'|'skipped', error, subject } and never throws.
+import nodemailer from 'nodemailer';
+import { mkdir, writeFile } from 'fs/promises';
+import { fileURLToPath } from 'url';
+import { dirname, join } from 'path';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+export const OUTBOX_DIR = join(ROOT, 'tmp', 'outbox');
+
+let _transporter = null;
+function transporter() {
+  if (!_transporter) {
+    _transporter = nodemailer.createTransport({
+      host: 'mail.privateemail.com',
+      port: 587,
+      secure: false,
+      auth: { user: process.env.EMAIL_USER, pass: process.env.EMAIL_PASS },
+    });
+  }
+  return _transporter;
+}
+
+const safe = (s) => String(s || 'x').replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 40);
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+export async function deliverEmail({ to, subject, html, text, type, orderNumber }) {
+  const redirect = (process.env.EMAIL_REDIRECT_TO || '').trim();
+  const finalTo = redirect || to;
+  const finalSubject = redirect ? `[TEST → ${to}] ${subject}` : subject;
+
+  if (!to) return { status: 'skipped', error: 'no recipient address', subject };
+
+  if (!process.env.EMAIL_USER) {
+    try {
+      await mkdir(OUTBOX_DIR, { recursive: true });
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const file = join(OUTBOX_DIR, `${stamp}-${safe(type)}-${safe(orderNumber)}.html`);
+      const header = `<!-- outbox: EMAIL_USER not set, nothing was sent -->\n<!-- to: ${esc(finalTo)} | subject: ${esc(finalSubject)} -->\n`;
+      await writeFile(file, header + html, 'utf8');
+      return { status: 'skipped', error: 'EMAIL_USER not set: written to tmp/outbox', subject, file };
+    } catch (err) {
+      return { status: 'failed', error: `outbox write failed: ${err.message}`, subject };
+    }
+  }
+
+  try {
+    await transporter().sendMail({
+      from: `"SusVibez" <${process.env.EMAIL_USER}>`,
+      replyTo: process.env.SUPPORT_EMAIL || 'support@susvibez.com',
+      to: finalTo,
+      subject: finalSubject,
+      html,
+      text: text || undefined,
+    });
+    return { status: 'sent', error: '', subject };
+  } catch (err) {
+    return { status: 'failed', error: String(err.message || err).slice(0, 300), subject };
+  }
+}

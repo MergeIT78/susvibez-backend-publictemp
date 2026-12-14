@@ -5,10 +5,14 @@ import Product from '../models/Product.js';
 import Coupon from '../models/Coupon.js';
 import User from '../models/User.js';
 import { protect, adminOnly } from '../middleware/auth.js';
-import { sendShippingConfirmation } from '../services/email.js';
 import { getStripe } from '../services/stripe.js';
 import { priceOrder, EUR_RATE } from '../services/pricing.js';
-import { sendConfirmationOnce } from '../services/orderEmail.js';
+import {
+  sendConfirmationOnce, sendStatusEmailOnce, sendOrderEmail, renderOrderEmail,
+  emailTypeForFulfillment, isAutoEmailEnabled, EMAIL_TYPES,
+} from '../services/orderEmail.js';
+import { applyOrderUpdate } from '../services/orderStatus.js';
+import { pageParams, sortDir } from '../services/crm.js';
 
 const router = express.Router();
 
@@ -120,12 +124,35 @@ router.post('/', async (req, res) => {
   }
 });
 
+// Server-side sort keys for GET /api/orders (?sort=&dir=asc|desc). Anything else = newest first.
+const ORDER_SORTS = {
+  createdAt: 'createdAt', total: 'total', orderNumber: 'orderNumber',
+  paymentStatus: 'paymentStatus', fulfillmentStatus: 'fulfillmentStatus',
+  customer: 'shippingAddress.lastName', email: 'shippingAddress.email',
+  country: 'shippingAddress.country', shippedAt: 'shippedAt',
+};
+
 // GET /api/orders  (admin)
+// ?sort=&dir=&page=&limit=&status=&search=  (+ optional payment=, country=, from=, to=)
+// Responds { items, total, page, pages } and, for the current admin UI, the same list as `orders`.
 router.get('/', protect, adminOnly, async (req, res) => {
   try {
-    const { limit = 50, page = 1, status, search } = req.query;
+    const { status, search, payment, country, from, to } = req.query;
     const filter = {};
-    if (status) filter.fulfillmentStatus = status;
+    if (status) filter.fulfillmentStatus = String(status);
+    if (payment) filter.paymentStatus = String(payment);
+    if (country) filter['shippingAddress.country'] = String(country);
+    if (from || to) {
+      filter.createdAt = {};
+      const f = from ? new Date(String(from)) : null;
+      const t = to ? new Date(String(to)) : null;
+      if ((f && Number.isNaN(f.getTime())) || (t && Number.isNaN(t.getTime()))) {
+        return res.status(400).json({ message: 'Invalid from/to date' });
+      }
+      if (f) filter.createdAt.$gte = f;
+      // a bare YYYY-MM-DD `to` includes that whole day
+      if (t) filter.createdAt.$lt = /^\d{4}-\d{2}-\d{2}$/.test(String(to)) ? new Date(t.getTime() + 86400000) : t;
+    }
     // Free-text lookup so "where is SV-XXXX?" / "what did this customer order?" is one query
     // instead of paging. Escaped — an admin pasting an order number with regex characters in it
     // must not become a pattern.
@@ -140,12 +167,17 @@ router.get('/', protect, adminOnly, async (req, res) => {
         { trackingNumber: rx },
       ];
     }
-    const skip = (Number(page) - 1) * Number(limit);
+    const { limit, page, skip } = pageParams(req.query);
+    const sortField = ORDER_SORTS[req.query.sort] || 'createdAt';
+    const dir = req.query.dir ? sortDir(req.query.dir) : -1;
     const [orders, total] = await Promise.all([
-      Order.find(filter).sort({ createdAt: -1 }).skip(skip).limit(Number(limit)).populate('user', 'email firstName lastName'),
+      Order.find(filter)
+        .sort({ [sortField]: dir, _id: dir })
+        .skip(skip).limit(limit)
+        .populate('user', 'email firstName lastName'),
       Order.countDocuments(filter)
     ]);
-    res.json({ orders, total });
+    res.json({ items: orders, orders, total, page, pages: Math.max(Math.ceil(total / limit), 1) });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -193,11 +225,19 @@ router.put('/:id', protect, adminOnly, async (req, res) => {
       }
     }
 
-    const order = await Order.findByIdAndUpdate(req.params.id, { $set: updates }, { new: true });
-    if (!order) return res.status(404).json({ message: 'Order not found' });
-    res.json(order);
+    // Status changes are logged in statusHistory and stamp processingAt/deliveredAt/...
+    const by = req.user?.email || 'admin';
+    const result = await applyOrderUpdate(req.params.id, updates, by);
+    if (!result) return res.status(404).json({ message: 'Order not found' });
+
+    // Automatic customer email for the new fulfillment status (if switched on in Settings).
+    // At most once per order and type; the refund email belongs to the Stripe webhook, not here.
+    const type = result.fulfillmentChanged ? emailTypeForFulfillment(result.order.fulfillmentStatus) : null;
+    if (type) await sendStatusEmailOnce(result.order._id, type, { by });
+
+    res.json(type ? await Order.findById(result.order._id) : result.order);
   } catch (err) {
-    res.status(400).json({ message: err.message });
+    res.status(err.status || 400).json({ message: err.message });
   }
 });
 
@@ -247,55 +287,75 @@ router.post('/:id/fulfill', protect, adminOnly, async (req, res) => {
       fulfillmentStatus: 'shipped',
     };
     if (adminNotes !== undefined) updates.adminNotes = adminNotes; // don't blank an existing note
-    if (!existing.shippedAt) updates.shippedAt = new Date();       // keep the original ship date on edits
+    // shippedAt: stamped by applyOrderUpdate only if missing (keeps the original ship date on edits)
 
-    const order = await Order.findByIdAndUpdate(req.params.id, { $set: updates }, { new: true });
+    const by = req.user?.email || 'admin';
+    const result = await applyOrderUpdate(req.params.id, updates, by);
+    if (!result) return res.status(404).json({ message: 'Order not found' });
 
-    // First fulfill always emails; later edits only when explicitly asked to resend.
-    const shouldEmail = !existing.shippingEmailSentAt || resendEmail === true;
-    let emailSent = false;
-    if (!shouldEmail) {
-      return res.json({ order, emailSent: false, emailSkipped: true });
-    }
-
-    // Send shipping email
-    try {
-      const addr = order.shippingAddress || {};
-      const customerEmail = addr.email || order.guestEmail;
-      const customerName = [addr.firstName, addr.lastName].filter(Boolean).join(' ');
-      const shippingAddress = addr.address ? {
-        line1: addr.address,
-        city: addr.city,
-        state: addr.state,
-        zip: addr.zip,
-        country: addr.country,
-      } : null;
-
-      if (customerEmail) {
-        await sendShippingConfirmation({
-          customerEmail,
-          customerName,
-          orderNumber: order.orderNumber,
-          items: order.items,
-          totalAmount: order.total,
-          currency: order.currency,
-          shippingAddress,
-          trackingNumber: order.trackingNumber,
-          trackingCarrier: order.trackingCarrier,
-          adminNotes: order.adminNotes,
-        });
-        emailSent = true;
-        await Order.updateOne({ _id: order._id }, { $set: { shippingEmailSentAt: new Date() } });
+    // First fulfill emails (unless the shipped email is switched off in Settings);
+    // later edits only when explicitly asked to resend.
+    let entry = null;
+    if (resendEmail === true) {
+      entry = await sendOrderEmail(result.order.toObject(), 'shipped', { by });
+      if (entry.status !== 'failed') {
+        await Order.updateOne({ _id: result.order._id }, { $set: { shippingEmailSentAt: new Date() } });
       }
-    } catch (emailErr) {
-      console.error('📧 Shipping email failed (non-fatal):', emailErr.message);
+    } else if (!existing.shippingEmailSentAt && await isAutoEmailEnabled('shipped')) {
+      entry = await sendStatusEmailOnce(result.order._id, 'shipped', { by, checkSettings: false });
     }
+    const order = await Order.findById(result.order._id);
+    if (!entry) return res.json({ order, emailSent: false, emailSkipped: true });
 
-    // emailSent:false here means the send FAILED (or no address) — the admin UI
-    // must surface that instead of claiming success.
-    res.json({ order, emailSent });
+    // emailSent:false means the send FAILED / was not delivered (emailStatus says which:
+    // 'failed', or 'skipped' in outbox mode) — the admin UI must surface it.
+    res.json({ order, emailSent: entry.status === 'sent', emailStatus: entry.status, emailError: entry.error || '' });
   } catch (err) {
     res.status(400).json({ message: err.message });
+  }
+});
+
+// GET /api/orders/:id/email/preview?type=  (admin) — render without sending
+// For type=custom, ?subject=&bodyText= are rendered too.
+router.get('/:id/email/preview', protect, adminOnly, async (req, res) => {
+  try {
+    const type = String(req.query.type || 'confirmation');
+    if (!EMAIL_TYPES.includes(type)) return res.status(400).json({ message: `Unknown email type: ${type}` });
+    const order = await Order.findById(req.params.id).lean();
+    if (!order) return res.status(404).json({ message: 'Order not found' });
+    const custom = type === 'custom'
+      ? { subject: String(req.query.subject || '').slice(0, 200), bodyText: String(req.query.bodyText || '').slice(0, 5000) }
+      : undefined;
+    const { subject, html, text } = await renderOrderEmail(order, type, { custom });
+    res.json({ subject, html, text });
+  } catch (err) {
+    res.status(err.status || 500).json({ message: err.message });
+  }
+});
+
+// POST /api/orders/:id/email  (admin) — body { type, subject?, bodyText? }
+// Manual send (also re-sends a status email). Always logged in emailLog; responds
+// { emailLog, entry } where entry.status is 'sent' | 'failed' | 'skipped'.
+router.post('/:id/email', protect, adminOnly, async (req, res) => {
+  try {
+    const type = String(req.body?.type || '');
+    if (!EMAIL_TYPES.includes(type)) return res.status(400).json({ message: `Unknown email type: ${type}` });
+    let custom;
+    if (type === 'custom') {
+      const subject = String(req.body.subject || '').trim();
+      const bodyText = String(req.body.bodyText || '').trim();
+      if (!subject || !bodyText) return res.status(400).json({ message: 'subject and bodyText are required for a custom email' });
+      if (subject.length > 200 || bodyText.length > 5000) return res.status(400).json({ message: 'subject max 200, bodyText max 5000 characters' });
+      custom = { subject, bodyText };
+    }
+    const order = await Order.findById(req.params.id).lean();
+    if (!order) return res.status(404).json({ message: 'Order not found' });
+
+    const entry = await sendOrderEmail(order, type, { by: req.user?.email || 'admin', custom });
+    const fresh = await Order.findById(order._id).select('emailLog').lean();
+    res.json({ emailLog: fresh?.emailLog || [], entry });
+  } catch (err) {
+    res.status(err.status || 500).json({ message: err.message });
   }
 });
 

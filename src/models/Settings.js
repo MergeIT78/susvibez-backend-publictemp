@@ -32,6 +32,13 @@ const settingsSchema = new mongoose.Schema({
   notifyNewUser: { type: Boolean, default: false },
   notifyCouponUsed: { type: Boolean, default: false },
 
+  // Automatic customer emails on status changes (CRM). Read by services/orderEmail.js.
+  emailOnProcessing: { type: Boolean, default: true },
+  emailOnShipped: { type: Boolean, default: true },
+  emailOnDelivered: { type: Boolean, default: true },
+  emailOnCancelled: { type: Boolean, default: true },
+  emailOnRefunded: { type: Boolean, default: true },
+
   // Global product-page accordion text — edited once, shown on EVERY product page.
   // (Replaces the per-product `details` fields; served to the storefront via /settings/public.)
   productDefaults: {
