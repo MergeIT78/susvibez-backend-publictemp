@@ -9,10 +9,11 @@ import { getStripe } from '../services/stripe.js';
 import { priceOrder, EUR_RATE } from '../services/pricing.js';
 import {
   sendConfirmationOnce, sendStatusEmailOnce, sendOrderEmail, renderOrderEmail,
-  emailTypeForFulfillment, isAutoEmailEnabled, EMAIL_TYPES,
+  emailTypeForFulfillment, isAutoEmailEnabled, logSkippedEmail, EMAIL_TYPES,
 } from '../services/orderEmail.js';
 import { applyOrderUpdate } from '../services/orderStatus.js';
 import { pageParams, sortDir } from '../services/crm.js';
+import { customerOrderView, CUSTOMER_ORDER_SELECT } from '../services/orderView.js';
 
 const router = express.Router();
 
@@ -170,30 +171,42 @@ router.get('/', protect, adminOnly, async (req, res) => {
     const { limit, page, skip } = pageParams(req.query);
     const sortField = ORDER_SORTS[req.query.sort] || 'createdAt';
     const dir = req.query.dir ? sortDir(req.query.dir) : -1;
-    const [orders, total] = await Promise.all([
+    const [orders, total, [c]] = await Promise.all([
       Order.find(filter)
         .sort({ [sortField]: dir, _id: dir })
         .skip(skip).limit(limit)
         .populate('user', 'email firstName lastName'),
-      Order.countDocuments(filter)
+      Order.countDocuments(filter),
+      // forma.md F.4: store-wide counters for the badge / "to do" / segments (ignore the list filters)
+      Order.aggregate([{
+        $group: {
+          _id: null,
+          unfulfilled: { $sum: { $cond: [{ $and: [{ $eq: ['$fulfillmentStatus', 'unfulfilled'] }, { $eq: ['$paymentStatus', 'paid'] }] }, 1, 0] } },
+          processing: { $sum: { $cond: [{ $eq: ['$fulfillmentStatus', 'processing'] }, 1, 0] } },
+          shipped: { $sum: { $cond: [{ $eq: ['$fulfillmentStatus', 'shipped'] }, 1, 0] } },
+          failed: { $sum: { $cond: [{ $eq: ['$paymentStatus', 'failed'] }, 1, 0] } },
+        },
+      }]),
     ]);
-    res.json({ items: orders, orders, total, page, pages: Math.max(Math.ceil(total / limit), 1) });
+    const counts = { unfulfilled: c?.unfulfilled || 0, processing: c?.processing || 0, shipped: c?.shipped || 0, failed: c?.failed || 0 };
+    res.json({ items: orders, orders, total, page, pages: Math.max(Math.ceil(total / limit), 1), counts });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
 });
 
-// GET /api/orders/my  (authenticated user)
+// GET /api/orders/my  (authenticated user) — customer view only: no timeline, email log, notes,
+// Stripe ids or email claims (services/orderView.js is the whitelist).
 router.get('/my', protect, async (req, res) => {
   try {
-    const orders = await Order.find({ user: req.user._id }).sort({ createdAt: -1 });
-    res.json({ orders });
+    const orders = await Order.find({ user: req.user._id }).select(CUSTOMER_ORDER_SELECT).sort({ createdAt: -1 });
+    res.json({ orders: orders.map(customerOrderView) });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
 });
 
-// GET /api/orders/:id  (admin or owner)
+// GET /api/orders/:id  (admin = full document, owner = customer view)
 router.get('/:id', protect, async (req, res) => {
   try {
     const order = await Order.findById(req.params.id).populate('user', 'email firstName lastName');
@@ -201,7 +214,7 @@ router.get('/:id', protect, async (req, res) => {
     if (req.user.role !== 'admin' && String(order.user?._id) !== String(req.user._id)) {
       return res.status(403).json({ message: 'Access denied' });
     }
-    res.json(order);
+    res.json(req.user.role === 'admin' ? order : customerOrderView(order));
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -232,8 +245,16 @@ router.put('/:id', protect, adminOnly, async (req, res) => {
 
     // Automatic customer email for the new fulfillment status (if switched on in Settings).
     // At most once per order and type; the refund email belongs to the Stripe webhook, not here.
-    const type = result.fulfillmentChanged ? emailTypeForFulfillment(result.order.fulfillmentStatus) : null;
-    if (type) await sendStatusEmailOnce(result.order._id, type, { by });
+    // The shipped email only on the FIRST shipment (see /fulfill, D7).
+    let type = result.fulfillmentChanged ? emailTypeForFulfillment(result.order.fulfillmentStatus) : null;
+    if (type === 'shipped' && result.before.shippedAt) type = null;
+    if (type && req.body.notify === false) {
+      // forma.md F.1: the admin switched the email off for this change. Nothing is sent and the
+      // claim is NOT used, so a later transition can still email; the log says why nothing went.
+      await logSkippedEmail(result.order, type, by, 'not sent: turned off by the admin for this change (notify:false)');
+    } else if (type) {
+      await sendStatusEmailOnce(result.order._id, type, { by });
+    }
 
     res.json(type ? await Order.findById(result.order._id) : result.order);
   } catch (err) {
@@ -278,7 +299,7 @@ router.post('/:id/fulfill', protect, adminOnly, async (req, res) => {
     if (!trackingNumber || !String(trackingNumber).trim()) {
       return res.status(400).json({ message: 'AWB / tracking number is required' });
     }
-    const existing = await Order.findById(req.params.id).select('shippedAt shippingEmailSentAt');
+    const existing = await Order.findById(req.params.id).select('shippedAt');
     if (!existing) return res.status(404).json({ message: 'Order not found' });
 
     const updates = {
@@ -293,15 +314,17 @@ router.post('/:id/fulfill', protect, adminOnly, async (req, res) => {
     const result = await applyOrderUpdate(req.params.id, updates, by);
     if (!result) return res.status(404).json({ message: 'Order not found' });
 
-    // First fulfill emails (unless the shipped email is switched off in Settings);
-    // later edits only when explicitly asked to resend.
+    // Rule (D7): the automatic shipped email belongs to the FIRST shipment only (shippedAt was empty
+    // before this call) and follows emailOnShipped. Any later AWB edit never emails by itself, even
+    // if the first one was not emailed (setting off, failure, outbox); the admin sends it with
+    // resendEmail: true (or from the email composer).
     let entry = null;
     if (resendEmail === true) {
       entry = await sendOrderEmail(result.order.toObject(), 'shipped', { by });
-      if (entry.status !== 'failed') {
+      if (entry.status === 'sent') {
         await Order.updateOne({ _id: result.order._id }, { $set: { shippingEmailSentAt: new Date() } });
       }
-    } else if (!existing.shippingEmailSentAt && await isAutoEmailEnabled('shipped')) {
+    } else if (!existing.shippedAt && await isAutoEmailEnabled('shipped')) {
       entry = await sendStatusEmailOnce(result.order._id, 'shipped', { by, checkSettings: false });
     }
     const order = await Order.findById(result.order._id);

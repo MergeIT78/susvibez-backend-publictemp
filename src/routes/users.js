@@ -1,6 +1,7 @@
 import express from 'express';
 import User from '../models/User.js';
 import { protect, adminOnly } from '../middleware/auth.js';
+import { customerOrderView, CUSTOMER_ORDER_SELECT } from '../services/orderView.js';
 
 const router = express.Router();
 
@@ -25,9 +26,15 @@ router.get('/:id', protect, async (req, res) => {
     if (req.user.role !== 'admin' && String(req.user._id) !== req.params.id) {
       return res.status(403).json({ message: 'Access denied' });
     }
-    const user = await User.findById(req.params.id).select('-password').populate('orders');
+    const isAdmin = req.user.role === 'admin';
+    const user = await User.findById(req.params.id).select('-password')
+      .populate(isAdmin ? 'orders' : { path: 'orders', select: CUSTOMER_ORDER_SELECT });
     if (!user) return res.status(404).json({ message: 'User not found' });
-    res.json(user);
+    if (isAdmin) return res.json(user);
+    // self: the same customer view of the orders as GET /orders/my (D1)
+    const out = user.toJSON();
+    out.orders = (user.orders || []).map(customerOrderView);
+    res.json(out);
   } catch (err) {
     res.status(500).json({ message: err.message });
   }

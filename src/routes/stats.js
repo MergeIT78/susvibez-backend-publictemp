@@ -2,6 +2,7 @@ import express from 'express';
 import Order from '../models/Order.js';
 import { protect, adminOnly } from '../middleware/auth.js';
 import { WITH_EMAIL, TOTAL_USD, usdOf, parseRange, round2 } from '../services/crm.js';
+import { absoluteImage } from '../services/orderEmail.js';
 
 // CRM statistics. Money is always USD (EUR orders / EUR_RATE from pricing.js, same as the charge).
 // Revenue = PAID orders (refunded ones excluded), bucketed by createdAt, in UTC.
@@ -50,50 +51,64 @@ async function customerSplit(from, to) {
   };
 }
 
+/** KPIs for [from, to). */
+async function overviewFor(from, to) {
+  const [[f], split] = await Promise.all([
+    Order.aggregate([
+      { $match: { createdAt: { $gte: from, $lt: to } } },
+      {
+        $facet: {
+          paid: [
+            { $match: { paymentStatus: 'paid' } },
+            { $group: { _id: null, revenue: { $sum: TOTAL_USD }, orders: { $sum: 1 } } },
+          ],
+          // rates are over orders that were actually paid at some point (paid + refunded)
+          rates: [
+            { $match: { paymentStatus: { $in: ['paid', 'refunded'] } } },
+            {
+              $group: {
+                _id: null,
+                n: { $sum: 1 },
+                refunded: { $sum: { $cond: [{ $eq: ['$paymentStatus', 'refunded'] }, 1, 0] } },
+                cancelled: { $sum: { $cond: [{ $eq: ['$fulfillmentStatus', 'cancelled'] }, 1, 0] } },
+              },
+            },
+          ],
+        },
+      },
+    ]),
+    customerSplit(from, to),
+  ]);
+  const revenueUSD = round2(f?.paid?.[0]?.revenue);
+  const orders = f?.paid?.[0]?.orders || 0;
+  const rates = f?.rates?.[0] || { n: 0, refunded: 0, cancelled: 0 };
+  return {
+    revenueUSD,
+    orders,
+    aovUSD: orders ? round2(revenueUSD / orders) : 0,
+    customers: split.customers,
+    newCustomers: split.newCustomers,
+    returningCustomers: split.returningCustomers,
+    refundRate: pct(rates.refunded, rates.n), // percent, 1 decimal
+    cancelRate: pct(rates.cancelled, rates.n), // percent, 1 decimal
+  };
+}
+
+// Keys that get a relative change vs the previous period (forma.md F.3).
+const CHANGE_KEYS = ['revenueUSD', 'orders', 'aovUSD', 'customers', 'newCustomers', 'cancelRate', 'refundRate'];
+
 // GET /api/stats/overview?from=&to=
+// Also returns `previous` (same KPIs for the period of the same length right before `from`) and
+// `change` = (current - previous) / previous as a fraction (0.12 = +12%), null when previous is 0.
+// Only reads stored totals (in USD, as above); nothing about an order's money is recalculated.
 router.get('/overview', async (req, res) => {
   try {
     const { from, to } = parseRange(req.query);
-    const [[f], split] = await Promise.all([
-      Order.aggregate([
-        { $match: { createdAt: { $gte: from, $lt: to } } },
-        {
-          $facet: {
-            paid: [
-              { $match: { paymentStatus: 'paid' } },
-              { $group: { _id: null, revenue: { $sum: TOTAL_USD }, orders: { $sum: 1 } } },
-            ],
-            // rates are over orders that were actually paid at some point (paid + refunded)
-            rates: [
-              { $match: { paymentStatus: { $in: ['paid', 'refunded'] } } },
-              {
-                $group: {
-                  _id: null,
-                  n: { $sum: 1 },
-                  refunded: { $sum: { $cond: [{ $eq: ['$paymentStatus', 'refunded'] }, 1, 0] } },
-                  cancelled: { $sum: { $cond: [{ $eq: ['$fulfillmentStatus', 'cancelled'] }, 1, 0] } },
-                },
-              },
-            ],
-          },
-        },
-      ]),
-      customerSplit(from, to),
-    ]);
-    const revenueUSD = round2(f?.paid?.[0]?.revenue);
-    const orders = f?.paid?.[0]?.orders || 0;
-    const rates = f?.rates?.[0] || { n: 0, refunded: 0, cancelled: 0 };
-    res.json({
-      range: { from, to },
-      revenueUSD,
-      orders,
-      aovUSD: orders ? round2(revenueUSD / orders) : 0,
-      customers: split.customers,
-      newCustomers: split.newCustomers,
-      returningCustomers: split.returningCustomers,
-      refundRate: pct(rates.refunded, rates.n), // percent, 1 decimal
-      cancelRate: pct(rates.cancelled, rates.n), // percent, 1 decimal
-    });
+    const prevFrom = new Date(from.getTime() - (to.getTime() - from.getTime()));
+    const [cur, previous] = await Promise.all([overviewFor(from, to), overviewFor(prevFrom, from)]);
+    const change = {};
+    for (const k of CHANGE_KEYS) change[k] = previous[k] ? (cur[k] - previous[k]) / previous[k] : null;
+    res.json({ range: { from, to }, ...cur, previous: { range: { from: prevFrom, to: from }, ...previous }, change });
   } catch (err) {
     res.status(err.status || 500).json({ message: err.message });
   }
@@ -139,7 +154,7 @@ router.get('/analytics', async (req, res) => {
             ],
             topProducts: [
               { $unwind: '$items' },
-              { $group: { _id: { $ifNull: ['$items.product', '$items.name'] }, name: { $last: '$items.name' }, units: { $sum: '$items.quantity' }, revenue: { $sum: itemUsd } } },
+              { $group: { _id: { $ifNull: ['$items.product', '$items.name'] }, name: { $last: '$items.name' }, image: { $last: '$items.image' }, units: { $sum: '$items.quantity' }, revenue: { $sum: itemUsd } } },
               { $sort: { revenue: -1, units: -1 } },
               { $limit: 10 },
             ],
@@ -183,7 +198,7 @@ router.get('/analytics', async (req, res) => {
       range: { from, to, granularity: unit },
       revenueSeries,
       topProducts: (f?.topProducts || []).map((p) => ({
-        productId: typeof p._id === 'string' ? null : p._id, name: p.name || String(p._id || ''), units: p.units, revenueUSD: round2(p.revenue),
+        productId: typeof p._id === 'string' ? null : p._id, name: p.name || String(p._id || ''), image: absoluteImage(p.image), units: p.units, revenueUSD: round2(p.revenue),
       })),
       colors: (f?.colors || []).map((c) => ({ name: c._id, units: c.units })),
       sizes: (f?.sizes || []).map((c) => ({ name: c._id, units: c.units })),

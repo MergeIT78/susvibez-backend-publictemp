@@ -3,12 +3,14 @@ import Settings from '../models/Settings.js';
 import User from '../models/User.js';
 import { renderEmail } from './emailRender.js';
 import { deliverEmail } from './mailer.js';
-import { CARRIER_TRACKING } from './email.js';
+import { trackingUrlFor } from './orderView.js';
 
 // Every customer email of an order goes through this module:
 //   build ctx (forma.md A) -> renderEmail(type, ctx) -> deliverEmail (forma.md C) -> emailLog entry.
 // Automatic emails are sent at most once via an atomic claim on a `...SentAt` field
-// (findOneAndUpdate on `field: null`), rolled back when the send fails so a retry can still send.
+// (findOneAndUpdate on `field: null`). The claim stays only when the mail really went ('sent');
+// it is released on 'failed' and on 'skipped' (no address / no transport), so a later trigger can
+// still send it (D5, CRM-fix 14.12). See sendStatusEmailOnce for why that can't double-send.
 
 export const EMAIL_TYPES = ['confirmation', 'processing', 'shipped', 'delivered', 'cancelled', 'refunded', 'custom'];
 
@@ -64,7 +66,7 @@ async function storeInfo() {
   };
 }
 
-function absoluteImage(src) {
+export function absoluteImage(src) {
   const s = clean(src);
   if (!s) return '';
   if (/^https?:\/\//i.test(s)) return s;
@@ -73,8 +75,7 @@ function absoluteImage(src) {
 }
 
 function trackingUrlOf(order) {
-  const prefix = CARRIER_TRACKING[order.trackingCarrier];
-  return order.trackingNumber && prefix ? prefix + encodeURIComponent(order.trackingNumber) : '';
+  return trackingUrlFor(order.trackingCarrier, order.trackingNumber);
 }
 
 /** ctx exactly as forma.md A (amounts passed through as stored, never recalculated). */
@@ -134,6 +135,7 @@ export async function sendOrderEmail(order, type, { by = 'system', custom, recei
     const { subject, html, text } = await renderOrderEmail(order, type, { custom, receiptUrl });
     const r = await deliverEmail({ to, subject, html, text, type, orderNumber: order.orderNumber });
     entry = { at: new Date(), type, to, subject: r.subject, status: r.status, error: r.error || '', by };
+    if (r.redirected) entry.redirected = true;
   } catch (err) {
     entry = { at: new Date(), type, to, subject: '', status: 'failed', error: String(err.message || err).slice(0, 300), by };
   }
@@ -142,6 +144,16 @@ export async function sendOrderEmail(order, type, { by = 'system', custom, recei
     { $push: { emailLog: { $each: [entry], $slice: -EMAIL_LOG_MAX } } }
   ).catch((err) => console.error('emailLog write failed:', err.message));
   if (entry.status === 'failed') console.error(`Email ${type} for ${order.orderNumber} failed: ${entry.error}`);
+  return entry;
+}
+
+/** Log an automatic email that was deliberately NOT sent (e.g. notify:false). Nothing is rendered or delivered. */
+export async function logSkippedEmail(order, type, by, reason) {
+  const entry = { at: new Date(), type, to: await recipientOf(order), subject: '', status: 'skipped', error: reason, by };
+  await Order.updateOne(
+    { _id: order._id },
+    { $push: { emailLog: { $each: [entry], $slice: -EMAIL_LOG_MAX } } }
+  ).catch((err) => console.error('emailLog write failed:', err.message));
   return entry;
 }
 
@@ -160,11 +172,27 @@ export async function sendStatusEmailOnce(orderId, type, { by = 'system', checkS
     { new: true }
   ).lean();
   if (!order) return null; // already claimed by another path (or order gone)
+  const release = () => Order.updateOne({ _id: orderId }, { $set: { [field]: null } }).catch(() => {});
+
+  // Still undeliverable for the same reason as the last attempt of this type (no address, or no
+  // EMAIL_USER): don't write a second outbox file / log line on every webhook retry or status
+  // cycle. Release and report the earlier entry; once the reason is gone the next trigger sends.
+  const to = await recipientOf(order);
+  if (!to || !process.env.EMAIL_USER) {
+    const reason = !to ? 'no recipient address' : 'EMAIL_USER not set: written to tmp/outbox';
+    const last = [...(order.emailLog || [])].reverse().find((e) => e.type === type && !/notify:false/.test(e.error || ''));
+    if (last && last.status === 'skipped' && last.error === reason && (last.to || '') === to) {
+      await release();
+      return last;
+    }
+  }
 
   const entry = await sendOrderEmail(order, type, { by, receiptUrl });
-  if (entry.status === 'failed') {
-    // Roll back the claim so a later retry (webhook retry, admin action) can still send it
-    await Order.updateOne({ _id: orderId }, { $set: { [field]: null } }).catch(() => {});
+  if (entry.status !== 'sent') {
+    // Nothing reached the customer ('failed' or 'skipped'): free the claim so a later retry
+    // (webhook retry, next transition, admin action) can still send it. No double mail is possible:
+    // the claim is kept as soon as one send succeeds, and only the holder of the claim sends.
+    await release();
   }
   return entry;
 }

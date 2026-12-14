@@ -2,7 +2,9 @@
 //  - EMAIL_REDIRECT_TO set  -> the mail goes ONLY there, subject prefixed "[TEST → <real recipient>]".
 //  - EMAIL_USER missing     -> nothing is sent; the HTML is written to tmp/outbox/ and the status is 'skipped'.
 //  - otherwise              -> SMTP (same server as services/email.js).
-// Returns { status: 'sent'|'failed'|'skipped', error, subject } and never throws.
+// Returns { status: 'sent'|'failed'|'skipped', error, subject, redirected } and never throws.
+// `subject` is the subject actually used (with the "[TEST → ...]" prefix when redirected), so the
+// emailLog tells the truth about where the mail went (D3, CRM-fix 14.12).
 import nodemailer from 'nodemailer';
 import { mkdir, writeFile } from 'fs/promises';
 import { fileURLToPath } from 'url';
@@ -32,7 +34,8 @@ export async function deliverEmail({ to, subject, html, text, type, orderNumber 
   const finalTo = redirect || to;
   const finalSubject = redirect ? `[TEST → ${to}] ${subject}` : subject;
 
-  if (!to) return { status: 'skipped', error: 'no recipient address', subject };
+  if (!to) return { status: 'skipped', error: 'no recipient address', subject, redirected: false };
+  const redirected = Boolean(redirect);
 
   if (!process.env.EMAIL_USER) {
     try {
@@ -41,9 +44,9 @@ export async function deliverEmail({ to, subject, html, text, type, orderNumber 
       const file = join(OUTBOX_DIR, `${stamp}-${safe(type)}-${safe(orderNumber)}.html`);
       const header = `<!-- outbox: EMAIL_USER not set, nothing was sent -->\n<!-- to: ${esc(finalTo)} | subject: ${esc(finalSubject)} -->\n`;
       await writeFile(file, header + html, 'utf8');
-      return { status: 'skipped', error: 'EMAIL_USER not set: written to tmp/outbox', subject, file };
+      return { status: 'skipped', error: 'EMAIL_USER not set: written to tmp/outbox', subject: finalSubject, redirected, file };
     } catch (err) {
-      return { status: 'failed', error: `outbox write failed: ${err.message}`, subject };
+      return { status: 'failed', error: `outbox write failed: ${err.message}`, subject: finalSubject, redirected };
     }
   }
 
@@ -56,8 +59,8 @@ export async function deliverEmail({ to, subject, html, text, type, orderNumber 
       html,
       text: text || undefined,
     });
-    return { status: 'sent', error: '', subject };
+    return { status: 'sent', error: '', subject: finalSubject, redirected };
   } catch (err) {
-    return { status: 'failed', error: String(err.message || err).slice(0, 300), subject };
+    return { status: 'failed', error: String(err.message || err).slice(0, 300), subject: finalSubject, redirected };
   }
 }

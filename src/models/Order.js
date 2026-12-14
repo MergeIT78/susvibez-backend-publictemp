@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { trackingUrlFor } from '../services/orderView.js';
 
 const orderItemSchema = new mongoose.Schema({
   product: { type: mongoose.Schema.Types.ObjectId, ref: 'Product' },
@@ -25,7 +26,8 @@ const emailLogSchema = new mongoose.Schema({
   at: { type: Date, default: Date.now },
   type: String,                                   // confirmation|processing|shipped|delivered|cancelled|refunded|custom
   to: String,                                     // the real customer address (even when redirected in dev)
-  subject: String,
+  subject: String,                                // the subject actually used, incl. the "[TEST → ...]" prefix when redirected
+  redirected: { type: Boolean, default: undefined }, // true = EMAIL_REDIRECT_TO was on: it went to the test inbox, not to `to`
   status: { type: String, enum: ['sent', 'failed', 'skipped'] },
   error: { type: String, default: '' },
   by: { type: String, default: 'system' },
@@ -90,7 +92,13 @@ const orderSchema = new mongoose.Schema({
 
   statusHistory: { type: [statusHistorySchema], default: undefined },
   emailLog: { type: [emailLogSchema], default: undefined },
-}, { timestamps: true });
+}, { timestamps: true, toJSON: { virtuals: true, id: false } });
+
+// Public tracking link from the server's carrier table (forma.md F.6), so the admin UI and the
+// customer view don't keep their own copy of the table. Not stored.
+orderSchema.virtual('trackingUrl').get(function () {
+  return trackingUrlFor(this.trackingCarrier, this.trackingNumber);
+});
 
 // The admin list, the customer's history and every analytics aggregation sort or match on these.
 // Without them each one is a full collection scan — and /stats/analytics fires ~17 at once.

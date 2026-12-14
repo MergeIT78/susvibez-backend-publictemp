@@ -14,6 +14,10 @@ const FIELDS = [
 
 const CONTENT_KEYS = ['productDetails', 'sizeGuide', 'shippingReturns', 'careInstructions', 'shipNote'];
 
+// forma.md F.2: tells the admin UI that EMAIL_REDIRECT_TO is on (all mail goes to a test inbox),
+// without exposing the address itself.
+const withTestMode = (s) => ({ ...s.toJSON(), emailTestMode: Boolean((process.env.EMAIL_REDIRECT_TO || '').trim()) });
+
 async function getOrCreate() {
   let s = await Settings.findOne({ key: 'store' });
   if (!s) s = await Settings.create({ key: 'store' });
@@ -45,7 +49,7 @@ router.get('/public', async (req, res) => {
 // GET /api/settings  (admin)
 router.get('/', protect, adminOnly, async (req, res) => {
   try {
-    res.json(await getOrCreate());
+    res.json(withTestMode(await getOrCreate()));
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -67,7 +71,7 @@ router.put('/', protect, adminOnly, async (req, res) => {
       { $set: updates },
       { new: true, upsert: true, setDefaultsOnInsert: true }
     );
-    res.json(s);
+    res.json(withTestMode(s));
   } catch (err) {
     res.status(400).json({ message: err.message });
   }
