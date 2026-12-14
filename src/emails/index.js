@@ -259,7 +259,7 @@ function content(type, { store, order, custom }) {
     case 'refunded':
       return {
         subject: `Your refund${refSp ? ` for order${refSp}` : ''} is on its way`,
-        preheader: order.total != null ? `Refund of ${money(order.total, order.currency)}` : 'Your refund has been issued.',
+        preheader: 'Your refund has been issued.',
         title: 'Your refund was issued',
         paras: [
           esc(hi),
