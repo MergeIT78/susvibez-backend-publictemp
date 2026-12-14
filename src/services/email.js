@@ -21,7 +21,7 @@ function transporter() {
 // URL prefixes verified live 2026-07-31 — the AWB is appended at the end and
 // the carrier page auto-runs the lookup. Keep in sync with the copy in
 // susvibez-admin/frontend/src/pages/Orders.jsx.
-const CARRIER_TRACKING = {
+export const CARRIER_TRACKING = {
   'Fan Courier':  'https://www.fancourier.ro/en/awb-track/?awb=',
   'Cargus':       'https://www.cargus.ro/personal/urmareste-coletul/?tracking_number=',
   'DPD':          'https://tracking.dpd.ro/?language=en&shipmentNumber=',

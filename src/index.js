@@ -24,6 +24,9 @@ import webhookRoutes from './routes/webhooks.js';
 import imageRoutes from './routes/images.js';
 import settingsRoutes from './routes/settings.js';
 import reviewRoutes from './routes/reviews.js';
+import customerRoutes from './routes/customers.js';
+import statsRoutes from './routes/stats.js';
+import searchRoutes from './routes/search.js';
 
 dotenv.config();
 
@@ -76,6 +79,9 @@ app.use('/api/currency', currencyRoutes);
 app.use('/api/payments', paymentLimiter, paymentRoutes);
 app.use('/api/settings', settingsRoutes);
 app.use('/api/reviews', reviewRoutes);
+app.use('/api/customers', customerRoutes);
+app.use('/api/stats', statsRoutes);
+app.use('/api/search', searchRoutes);
 
 app.get('/api/health', (req, res) => res.json({ status: 'ok', time: new Date() }));
 

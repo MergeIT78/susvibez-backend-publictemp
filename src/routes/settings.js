@@ -9,6 +9,7 @@ const FIELDS = [
   'freeShippingThreshold', 'standardShippingRate', 'expressShippingRate',
   'heroImage', 'homepageBanner', 'featuredImage1', 'featuredImage2', 'homepageReviewMode', 'scratchEnabled',
   'notifyNewOrder', 'notifyOrderShipped', 'notifyLowStock', 'notifyNewUser', 'notifyCouponUsed',
+  'emailOnProcessing', 'emailOnShipped', 'emailOnDelivered', 'emailOnCancelled', 'emailOnRefunded',
 ];
 
 const CONTENT_KEYS = ['productDetails', 'sizeGuide', 'shippingReturns', 'careInstructions', 'shipNote'];
