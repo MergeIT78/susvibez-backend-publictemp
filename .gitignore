@@ -3,3 +3,6 @@ node_modules/
 uploads/
 *.log
 tmp/
+
+# local design sources (not deployed)
+assets-src/

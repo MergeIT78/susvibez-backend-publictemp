@@ -68,6 +68,7 @@ app.use('/api/webhooks', webhookRoutes);
 // JSON parsing for all other routes
 app.use(express.json());
 app.use('/uploads', express.static(join(__dirname, '../uploads')));
+app.use('/email', express.static(join(__dirname, '../public/email'), { maxAge: '7d', index: false })); // logo files for customer emails
 
 app.use('/api/auth', authLimiter, authRoutes);
 app.use('/api/images', imageRoutes);

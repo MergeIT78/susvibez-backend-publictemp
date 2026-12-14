@@ -57,12 +57,15 @@ export async function isAutoEmailEnabled(type) {
 }
 
 async function storeInfo() {
-  const s = await Settings.findOne({ key: 'store' }).select('storeName storeEmail storeUrl').lean();
+  const s = await Settings.findOne({ key: 'store' }).select('storeName storeUrl').lean();
+  // Contact address in customer emails: SUPPORT_EMAIL or support@susvibez.com (not storeEmail from Settings).
+  const apiBase = clean(process.env.PUBLIC_API_URL).replace(/\/+$/, '');
   return {
     name: s?.storeName || 'SusVibez',
-    supportEmail: process.env.SUPPORT_EMAIL || s?.storeEmail || 'support@susvibez.com',
+    supportEmail: clean(process.env.SUPPORT_EMAIL) || 'support@susvibez.com',
     siteUrl: s?.storeUrl || 'https://susvibez.com',
-    logoUrl: process.env.EMAIL_LOGO_URL || '',
+    // EMAIL_LOGO_URL wins; otherwise the logo served by this backend from public/email/.
+    logoUrl: clean(process.env.EMAIL_LOGO_URL) || (apiBase ? `${apiBase}/email/logo-480.png` : ''),
   };
 }
 
