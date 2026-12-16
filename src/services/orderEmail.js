@@ -2,7 +2,7 @@ import Order from '../models/Order.js';
 import Settings from '../models/Settings.js';
 import User from '../models/User.js';
 import { renderEmail } from './emailRender.js';
-import { deliverEmail } from './mailer.js';
+import { deliverEmail, hasTransport } from './mailer.js';
 import { trackingUrlFor } from './orderView.js';
 
 // Every customer email of an order goes through this module:
@@ -181,7 +181,7 @@ export async function sendStatusEmailOnce(orderId, type, { by = 'system', checkS
   // EMAIL_USER): don't write a second outbox file / log line on every webhook retry or status
   // cycle. Release and report the earlier entry; once the reason is gone the next trigger sends.
   const to = await recipientOf(order);
-  if (!to || !process.env.EMAIL_USER) {
+  if (!to || !hasTransport()) {
     const reason = !to ? 'no recipient address' : 'EMAIL_USER not set: written to tmp/outbox';
     const last = [...(order.emailLog || [])].reverse().find((e) => e.type === type && !/notify:false/.test(e.error || ''));
     if (last && last.status === 'skipped' && last.error === reason && (last.to || '') === to) {
