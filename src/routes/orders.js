@@ -304,7 +304,7 @@ router.post('/:id/fulfill', protect, adminOnly, async (req, res) => {
 
     const updates = {
       trackingNumber: String(trackingNumber).trim(),
-      trackingCarrier: trackingCarrier || '',
+      trackingCarrier: typeof trackingCarrier === 'string' ? trackingCarrier.trim().slice(0, 60) : '', // may be typed by hand
       fulfillmentStatus: 'shipped',
     };
     if (adminNotes !== undefined) updates.adminNotes = adminNotes; // don't blank an existing note

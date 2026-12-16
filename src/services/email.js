@@ -30,6 +30,21 @@ export const CARRIER_TRACKING = {
   'UPS':          'https://www.ups.com/track?tracknum=',
   'FedEx':        'https://www.fedex.com/fedextrack/?trknbr=',
   'Sameday':      'https://sameday.ro/status-colet/?lang=en&awb=',
+  // Added 2026-12-16. Carriers offered in the admin without a link here (PostNL, Posta Romana,
+  // anything typed by hand) still show name + number in the email, just no tracking button.
+  'USPS':            'https://tools.usps.com/go/TrackConfirmAction?tLabels=',
+  'OnTrac':          'https://www.ontrac.com/tracking/?number=',
+  'DHL eCommerce':   'https://webtrack.dhlecs.com/orders?trackingNumber=',
+  'Amazon Shipping': 'https://track.amazon.com/tracking/',
+  'Canada Post':     'https://www.canadapost-postescanada.ca/track-reperage/en#/search?searchFor=',
+  'Royal Mail':      'https://www.royalmail.com/track-your-item#/tracking-results/',
+  'Evri':            'https://www.evri.com/track/parcel/',
+  'InPost':          'https://inpost.pl/sledzenie-przesylek?number=',
+  'La Poste':        'https://www.laposte.fr/outils/suivre-vos-envois?code=',
+  'Chronopost':      'https://www.chronopost.fr/tracking-no-cms/suivi-page?listeNumerosLT=',
+  'Poste Italiane':  'https://www.poste.it/cerca/index.html#/risultati-spedizioni/',
+  'Correos':         'https://www.correos.es/es/es/herramientas/localizador/envios/detalle?tracking-number=',
+  'PostNord':        'https://tracking.postnord.com/en/?id=',
 };
 
 // ── Shared helpers ──────────────────────────────────────

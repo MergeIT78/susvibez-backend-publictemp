@@ -16,7 +16,8 @@ export const CUSTOMER_ORDER_SELECT = CUSTOMER_ORDER_FIELDS.filter((k) => k !== '
 
 /** Public tracking link from the server's carrier table ('' when unknown). */
 export function trackingUrlFor(carrier, number) {
-  const prefix = CARRIER_TRACKING[carrier];
+  // Own keys only: the carrier can be free text typed in the admin ("constructor" is not a carrier).
+  const prefix = Object.hasOwn(CARRIER_TRACKING, carrier || '') ? CARRIER_TRACKING[carrier] : '';
   return number && prefix ? prefix + encodeURIComponent(number) : '';
 }
 
