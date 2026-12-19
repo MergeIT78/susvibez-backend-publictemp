@@ -277,7 +277,7 @@ ${ref ? `<td class="sv-hide" align="right" valign="middle" style="${td(`font-siz
 </td></tr>`;
 }
 
-function footer(store) {
+function footer(store, reason) {
   const name = esc(store.name);
   const site = safeUrl(store.siteUrl);
   const e = esc(store.supportEmail);
@@ -285,11 +285,11 @@ function footer(store) {
   return `<tr><td class="sv-px" bgcolor="${C.black}" style="background-color:${C.black};padding:26px 32px 28px;border-radius:0 0 8px 8px;">
 <p style="margin:0 0 10px;font-family:${FONT_D};font-size:20px;line-height:22px;font-weight:800;letter-spacing:2px;text-transform:uppercase;color:#FFFFFF;">${name}</p>
 <p style="margin:0 0 14px;${td('font-size:14px;line-height:22px;color:#FFFFFF;')}"><a href="mailto:${e}" style="${link}">${e}</a>${site ? ` &nbsp;&middot;&nbsp; <a href="${esc(site)}" target="_blank" style="${link}">${esc(siteLabel(site))}</a>` : ''}</p>
-<p style="margin:0;${td(`font-size:12px;line-height:18px;color:${C.onBlack2};`)}">You are receiving this email because of an order placed at ${name}.<br>${COMPANY_LINE}</p>
+<p style="margin:0;${td(`font-size:12px;line-height:18px;color:${C.onBlack2};`)}">${reason ? esc(reason) : `You are receiving this email because of an order placed at ${name}.`}<br>${COMPANY_LINE}</p>
 </td></tr>`;
 }
 
-function layout({ store, preheader, body, ref }) {
+function layout({ store, preheader, body, ref, reason }) {
   const name = esc(store.name);
   return `<!DOCTYPE html>
 <html lang="en" xmlns="http://www.w3.org/1999/xhtml">
@@ -318,7 +318,7 @@ function layout({ store, preheader, body, ref }) {
 <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:600px;background-color:${C.card};border-radius:8px;">
 ${header(store, ref)}
 <tr><td class="sv-px" bgcolor="${C.card}" style="background-color:${C.card};padding:30px 32px 34px;">${body}</td></tr>
-${footer(store)}
+${footer(store, reason)}
 </table>
 </td></tr>
 </table>
@@ -349,13 +349,13 @@ function textProgress(step) {
   return 'Progress: ' + STEPS.map((s, i) => (i === step ? `[${s}]` : s)).join(' > ');
 }
 
-function textFooter(store) {
+function textFooter(store, reason) {
   const site = safeUrl(store.siteUrl);
   return [
     `Need a hand? Reply to this email or write to ${store.supportEmail}.`,
     '',
     `${store.name}${site ? ' | ' + site : ''}`,
-    `You are receiving this email because of an order placed at ${store.name}.`,
+    reason || `You are receiving this email because of an order placed at ${store.name}.`,
     COMPANY_TEXT,
   ].join('\n');
 }
@@ -523,6 +523,68 @@ export function renderEmail(type, ctx) {
   t.push(textFooter(store));
 
   return { subject: c.subject, html, text: t.join('\n\n') + '\n' };
+}
+
+// ---------- cart recovery (Analiză, contract ANALIZA.md section 2) ----------
+// Sent only by a person from the CRM, never automatically. No prices: the cart came from the
+// browser, so the email only names the products and links back to them.
+// ctx = { store, firstName, stage: 'checkout_email'|'begin_checkout'|'payment_failed',
+//         items: [{ name, variant, image, url }], shopUrl, freeShippingOver }
+function recoveryItems(items) {
+  const rows = items.map((it) => {
+    const u = safeUrl(it.url);
+    const name = u ? `<a href="${esc(u)}" target="_blank" style="color:${C.ink};text-decoration:none;">${esc(it.name)}</a>` : esc(it.name);
+    return `<tr>
+<td width="72" valign="top" style="padding:16px 14px 16px 0;border-bottom:1px solid ${C.line};">${u ? `<a href="${esc(u)}" target="_blank" style="text-decoration:none;">${itemImage(it)}</a>` : itemImage(it)}</td>
+<td valign="top" style="padding:16px 0;border-bottom:1px solid ${C.line};">
+<div style="${td(`font-size:16px;line-height:21px;font-weight:700;color:${C.ink};`)}">${name}</div>
+${it.variant ? `<div style="padding-top:5px;${td(`font-size:13px;line-height:19px;color:${C.ink2};`)}">${esc(it.variant)}</div>` : ''}
+${u ? `<div style="padding-top:6px;${td('font-size:13px;line-height:18px;')}"><a href="${esc(u)}" target="_blank" style="color:${C.accT};font-weight:700;text-decoration:underline;">View product</a></div>` : ''}
+</td>
+</tr>`;
+  }).join('');
+  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:30px 0 0;"><tr><td>
+${sectionTitle('Your picks')}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0;">${rows}</table>
+</td></tr></table>`;
+}
+
+export function renderRecoveryEmail(ctx) {
+  const c = ctx || {};
+  const store = normalize({ store: c.store }).store;
+  const items = (Array.isArray(c.items) ? c.items : []).filter((it) => it && it.name).slice(0, 10);
+  const first = String(c.firstName || '').trim().split(/\s+/)[0] || '';
+  const hi = first ? `Hi ${first},` : 'Hi there,';
+  const failed = c.stage === 'payment_failed';
+  const l1 = failed
+    ? 'Your payment did not go through, so your order was not completed. It happens, often because of a bank check.'
+    : 'You were almost done. The items you picked are still waiting for you.';
+  const l2 = failed
+    ? 'If you still want it, you can place the order again in a minute. Just reply to this email if something went wrong and we will help.'
+    : 'Pick up where you left off whenever you are ready. If you had a question about sizing or shipping, just reply to this email.';
+  const ship = Number(c.freeShippingOver) > 0 ? `Free shipping on orders over ${money(c.freeShippingOver, 'USD').replace(/\.00$/, '')}.` : '';
+  const target = safeUrl(items[0]?.url) || safeUrl(c.shopUrl) || safeUrl(store.siteUrl);
+  const label = failed ? 'Try again' : 'Back to your picks';
+  const subject = failed ? 'Your order did not go through' : 'You left something in your cart';
+  const preheader = failed ? 'Your payment did not go through. Your picks are still here.' : 'Your picks are still here when you are ready.';
+  const eyebrowText = failed ? 'Order not completed' : 'Still thinking?';
+  const title = failed ? 'Your order did not go through' : 'You left something behind';
+  const reason = `You are receiving this email because you started an order at ${store.name}.`;
+
+  let body = eyebrow(eyebrowText) + h1(title);
+  body += p(esc(hi), `color:${C.ink};font-weight:600;`) + p(esc(l1)) + p(esc(l2));
+  if (ship) body += p(esc(ship));
+  body += button(label, target);
+  if (items.length) body += recoveryItems(items);
+  body += helpBlock(store);
+  const html = layout({ store, preheader, body, ref: '', reason });
+
+  const t = [store.name.toUpperCase(), title.toUpperCase(), hi, l1, l2];
+  if (ship) t.push(ship);
+  if (target) t.push(`${label}: ${target}`);
+  if (items.length) t.push('YOUR PICKS\n' + items.map((it) => `- ${it.name}${it.variant ? ` (${it.variant})` : ''}${safeUrl(it.url) ? `: ${it.url}` : ''}`).join('\n'));
+  t.push(textFooter(store, reason));
+  return { subject, html, text: t.join('\n\n') + '\n' };
 }
 
 export const EMAIL_TYPES = TYPES;

@@ -27,6 +27,9 @@ import reviewRoutes from './routes/reviews.js';
 import customerRoutes from './routes/customers.js';
 import statsRoutes from './routes/stats.js';
 import searchRoutes from './routes/search.js';
+import eventsRoutes from './routes/events.js';
+import analyticsRoutes from './routes/analytics.js';
+import { startAnalyticsJobs } from './services/analytics/scheduler.js';
 
 dotenv.config();
 
@@ -42,6 +45,10 @@ app.use(helmet({
   contentSecurityPolicy: false,
   crossOriginResourcePolicy: { policy: 'cross-origin' },
 }));
+
+// Storefront analytics beacon (public). Before the global CORS and express.json(): it has its own
+// CORS for susvibez.com, its own 16 KB text/plain body parser and its own per-IP limit.
+app.use('/api/events', eventsRoutes);
 
 // CORS — allowlist via ALLOWED_ORIGINS (comma-separated). If unset it stays open
 // (so existing deploys keep working) but warns. Set it in production to lock down.
@@ -83,6 +90,7 @@ app.use('/api/reviews', reviewRoutes);
 app.use('/api/customers', customerRoutes);
 app.use('/api/stats', statsRoutes);
 app.use('/api/search', searchRoutes);
+app.use('/api/analytics', analyticsRoutes);
 
 app.get('/api/health', (req, res) => res.json({ status: 'ok', time: new Date() }));
 
@@ -92,6 +100,7 @@ mongoose.connect(process.env.MONGODB_URI)
     app.listen(process.env.PORT, () => {
       console.log(`Server running on port ${process.env.PORT}`);
       console.log(`Stripe webhook endpoint: POST /api/webhooks/stripe`);
+      startAnalyticsJobs();
     });
   })
   .catch(err => console.error('MongoDB connection error:', err));
