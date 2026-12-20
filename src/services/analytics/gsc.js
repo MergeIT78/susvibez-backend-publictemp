@@ -1,8 +1,10 @@
 // Google Search Console, READ-ONLY (contract ANALIZA.md section 3).
-// Env: GSC_SERVICE_ACCOUNT_JSON (the key JSON, raw or base64), GSC_SITE_URL (e.g. sc-domain:susvibez.com).
+// Env: GSC_SITE_URL (e.g. sc-domain:susvibez.com) and ONE of:
+//   GSC_OAUTH_JSON  {client_id, client_secret, refresh_token} of the owner's Google account (raw or base64), preferred;
+//   GSC_SERVICE_ACCOUNT_JSON  service account key (raw or base64), the account must be a user of the property.
 // GSC_API_URL only overrides the API base (tests). Missing env = feature off, no requests at all.
 // Sync: last 5 days; the very first time, the whole history (16 months) in monthly windows.
-import { JWT } from 'google-auth-library';
+import { JWT, UserRefreshClient } from 'google-auth-library';
 import GscRow from '../../models/GscRow.js';
 import AnalyticsMeta from '../../models/AnalyticsMeta.js';
 import { previousRange } from './overview.js';
@@ -31,17 +33,46 @@ export function parseServiceAccount(raw) {
   }
 }
 
+/** Owner OAuth credentials from GSC_OAUTH_JSON (raw JSON or base64). Null if missing/invalid. */
+export function parseOAuth(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  let text = s;
+  if (!s.startsWith('{')) {
+    try { text = Buffer.from(s, 'base64').toString('utf8'); } catch { return null; }
+  }
+  try {
+    const j = JSON.parse(text);
+    if (!j.client_id || !j.client_secret || !j.refresh_token) return null;
+    return { clientId: String(j.client_id), clientSecret: String(j.client_secret), refreshToken: String(j.refresh_token) };
+  } catch {
+    return null;
+  }
+}
+
 let warned = false;
 export function gscConfig() {
   const site = String(process.env.GSC_SITE_URL || '').trim();
+  const rawOAuth = process.env.GSC_OAUTH_JSON;
   const raw = process.env.GSC_SERVICE_ACCOUNT_JSON;
-  if (!site || !raw) return null;
-  const sa = parseServiceAccount(raw);
-  if (!sa) {
-    if (!warned) { console.warn('GSC: GSC_SERVICE_ACCOUNT_JSON is not a valid service account key (JSON or base64). Search Console sync is off.'); warned = true; }
+  if (!site || (!raw && !rawOAuth)) return null;
+  const oauth = parseOAuth(rawOAuth);
+  const sa = oauth ? null : parseServiceAccount(raw);
+  if (!oauth && !sa) {
+    if (!warned) { console.warn('GSC: GSC_OAUTH_JSON / GSC_SERVICE_ACCOUNT_JSON is not valid (JSON or base64). Search Console sync is off.'); warned = true; }
     return null;
   }
-  return { site, sa, api: String(process.env.GSC_API_URL || 'https://searchconsole.googleapis.com/webmasters/v3').replace(/\/+$/, '') };
+  return { site, sa, oauth, api: String(process.env.GSC_API_URL || 'https://searchconsole.googleapis.com/webmasters/v3').replace(/\/+$/, '') };
+}
+
+/** Token provider with the owner's refresh token (read-only scope was granted at login). */
+export function oauthTokenProvider(o) {
+  const client = new UserRefreshClient(o.clientId, o.clientSecret, o.refreshToken);
+  return async () => {
+    const t = await client.getAccessToken();
+    if (!t?.token) throw new Error('no access token from Google');
+    return t.token;
+  };
 }
 
 /** Default token provider: service account JWT, read-only scope. */
@@ -132,7 +163,7 @@ export async function syncGsc({ getToken, now = new Date(), full } = {}) {
     const end = ymd(now);
     const start = ymd(now.getTime() - (first ? 486 : 4) * DAY); // 16 months the first time, else the last 5 days
     try {
-      const token = await (getToken || jwtTokenProvider(cfg.sa))();
+      const token = await (getToken || (cfg.oauth ? oauthTokenProvider(cfg.oauth) : jwtTokenProvider(cfg.sa)))();
       let rows = 0;
       // monthly windows keep each response small on the 512 MB instance
       for (let s = new Date(`${start}T00:00:00Z`); ymd(s) <= end; s = new Date(s.getTime() + 31 * DAY)) {
