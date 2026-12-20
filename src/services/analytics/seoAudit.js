@@ -81,6 +81,34 @@ export function auditHtml(html) {
 }
 
 /** paths: e.g. ['/', '/shop', '/product?slug=x', ...] (max 8). */
+/**
+ * Robots.txt rules per crawler (simple RFC 9309 groups: longest matching user-agent group wins, else "*").
+ * Returns whether "/" is allowed for that crawler. Comments and Content-Signal lines are ignored.
+ */
+export function robotsAllows(text, agent) {
+  const groups = []; let cur = null; let lastWasAgent = false;
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    const line = raw.replace(/#.*$/, '').trim();
+    if (!line) continue;
+    const m = line.match(/^([A-Za-z-]+)\s*:\s*(.*)$/); if (!m) continue;
+    const key = m[1].toLowerCase(); const val = m[2].trim();
+    if (key === 'user-agent') {
+      if (!lastWasAgent || !cur) { cur = { agents: [], rules: [] }; groups.push(cur); }
+      cur.agents.push(val.toLowerCase()); lastWasAgent = true;
+    } else { lastWasAgent = false; if (cur && (key === 'allow' || key === 'disallow')) cur.rules.push({ allow: key === 'allow', path: val }); }
+  }
+  const a = agent.toLowerCase();
+  const pick = groups.filter((g) => g.agents.some((x) => x !== '*' && a.startsWith(x)));
+  const use = pick.length ? pick : groups.filter((g) => g.agents.includes('*'));
+  const rules = use.flatMap((g) => g.rules).filter((r) => r.path && '/'.startsWith(r.path.replace(/\*$/, '')));
+  if (!rules.length) return true;
+  const best = rules.sort((x, y) => y.path.length - x.path.length || (y.allow ? 1 : -1))[0];
+  return best.allow;
+}
+
+const SEARCH_BOTS = ['Googlebot', 'Bingbot', 'OAI-SearchBot', 'ChatGPT-User', 'PerplexityBot', 'Claude-SearchBot'];
+const TRAINING_BOTS = ['GPTBot', 'ClaudeBot', 'Google-Extended', 'CCBot', 'Applebot-Extended', 'meta-externalagent'];
+
 export async function runSeoAudit(paths) {
   const base = siteBase();
   const list = [...new Set(paths)].slice(0, 8);
@@ -99,7 +127,13 @@ export async function runSeoAudit(paths) {
       status: robots.status,
       present: okText(robots),
       hasSitemapLine: okText(robots) && /^\s*sitemap\s*:/im.test(robots.text),
-      blocksAll: okText(robots) && /^\s*disallow\s*:\s*\/\s*$/im.test(robots.text),
+      // Verdict per crawler, computed here so the model never has to read the raw file.
+      ...(okText(robots) ? {
+        googleCanCrawl: robotsAllows(robots.text, 'Googlebot'),
+        searchAndAnswerBots: Object.fromEntries(SEARCH_BOTS.map((b) => [b, robotsAllows(robots.text, b) ? 'allowed' : 'blocked'])),
+        aiTrainingBots: Object.fromEntries(TRAINING_BOTS.map((b) => [b, robotsAllows(robots.text, b) ? 'allowed' : 'blocked'])),
+        note: 'Blocking AI training bots does not affect Google Search or AI search answers. Only searchAndAnswerBots matter for visibility.',
+      } : { googleCanCrawl: true, note: 'No robots.txt: everything is allowed.' }),
     },
     sitemapXml: {
       status: sitemap.status,

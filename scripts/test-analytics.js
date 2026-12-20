@@ -481,7 +481,7 @@ const parseCall = aiCalls.find((c) => !c.body.tools);
 ok(research.length === 2, 'research: paused once, resumed once');
 ok(JSON.stringify(research[1]?.body.messages?.[1]) === JSON.stringify({ role: 'assistant', content: PAUSED_CONTENT }) && research[1]?.body.messages.length === 2, 'pause_turn: assistant content sent back unchanged, no extra user message');
 const rb = research[0]?.body || {};
-ok(rb.tools?.some((t) => t.type === 'web_search_20260318' && t.name === 'web_search' && t.max_uses === 8) && rb.tools?.some((t) => t.type === 'web_fetch_20260318' && t.name === 'web_fetch' && t.max_uses === 6), 'web search (8) + web fetch (6) tools');
+ok(rb.tools?.some((t) => t.type === 'web_search_20260318' && t.name === 'web_search' && t.max_uses === 4) && rb.tools?.some((t) => t.type === 'web_fetch_20260318' && t.name === 'web_fetch' && t.max_uses === 2 && t.max_content_tokens === 4000), 'web search (4) + web fetch (2, max 4000 tokens) tools');
 ok(rb.output_config?.effort === 'medium' && !('thinking' in rb) && !('budget_tokens' in rb), 'effort medium, no thinking / budget_tokens');
 ok(/server-side-fallback-2026-07-01/.test(research[0]?.headers['anthropic-beta'] || '') && rb.fallbacks === 'default', 'refusal fallback: beta header + fallbacks "default"');
 ok(parseCall?.body.output_config?.format?.type === 'json_schema' && parseCall?.body.output_config?.effort === 'medium' && !parseCall?.body.tools, 'report step: structured output, no web tools');
@@ -489,7 +489,16 @@ ok(aiCalls.every((c) => c.body.messages.at(-1).role === 'user' || research.inclu
 const sent = aiCalls.map((c) => c.raw).join('\n');
 ok(!/@example\.com/.test(sent) && !/Taylor|Smith/.test(sent), 'no customer emails or names sent to the model');
 const userMsg = String(research[0]?.body.messages?.[0]?.content || '');
-ok(/SusVibez \| Wear The Vibe/.test(userMsg) && /"llmsTxt":\{"status":404/.test(userMsg) && /"imagesWithAlt":1/.test(userMsg), 'server-side SEO audit included (title, alt coverage, llms.txt)');
+const reportCall = aiCalls.find((c) => !research.includes(c));
+const reportMsg = JSON.stringify(reportCall?.body.messages || '');
+ok(/SusVibez \| Wear The Vibe/.test(reportMsg) && /llmsTxt/.test(reportMsg) && /imagesWithAlt/.test(reportMsg) && /googleCanCrawl/.test(reportMsg), 'server-side SEO audit included in the report step (title, alt coverage, llms.txt, robots verdict)');
+ok(userMsg.length < 4000 && /topProducts/.test(userMsg) && !/imagesWithAlt/.test(userMsg), `research step gets a small brief only (${userMsg.length} chars)`);
+{
+  const { robotsAllows } = await import('../src/services/analytics/seoAudit.js');
+  const cf = 'User-agent: *\nContent-Signal: search=yes,ai-train=no\nAllow: /\nUser-agent: GPTBot\nDisallow: /\nUser-agent: Google-Extended\nDisallow: /';
+  ok(robotsAllows(cf, 'Googlebot') === true && robotsAllows(cf, 'GPTBot') === false && robotsAllows(cf, 'Google-Extended') === false, 'robots: AI training blocks do not block Google');
+  ok(robotsAllows('User-agent: *\nDisallow: /', 'Googlebot') === false && robotsAllows('', 'Googlebot') === true, 'robots: full block and empty file');
+}
 ok(/funny cowboy shirt/.test(sent), 'Search Console data included');
 r = await api('POST', '/analytics/ai/run');
 ok(r.status === 429 && r.headers.get('retry-after'), 'second manual run within an hour -> 429');

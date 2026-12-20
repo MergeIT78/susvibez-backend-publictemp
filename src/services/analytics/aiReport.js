@@ -210,6 +210,22 @@ function collectSources(content, into) {
   }
 }
 
+/** Small brief for the web research step: the full data goes only to the report step. */
+export function researchBrief(data) {
+  const prices = (data.catalog || []).map((p) => p.priceUSD).filter((x) => typeof x === 'number');
+  const seo = data.seoAudit || {};
+  return {
+    store: data.store,
+    products: (data.catalog || []).length,
+    priceRangeUSD: prices.length ? [Math.min(...prices), Math.max(...prices)] : null,
+    topProducts: (data.catalog || []).slice(0, 15).map((p) => p.name),
+    commonTags: Object.entries((data.catalog || []).flatMap((p) => p.tags || []).reduce((m, t) => ((m[t] = (m[t] || 0) + 1), m), {}))
+      .sort((a, b) => b[1] - a[1]).slice(0, 15).map(([t]) => t),
+    topSearchQueries: (data.searchConsole?.queries || []).slice(0, 10).map((q) => q.query),
+    seoFlags: { googleCanCrawl: seo.robotsTxt?.googleCanCrawl, sitemap: seo.sitemapXml?.present, llmsTxt: seo.llmsTxt?.present },
+  };
+}
+
 export async function research(client, model, data, meter) {
   const params = {
     model,
@@ -219,11 +235,12 @@ export async function research(client, model, data, meter) {
     output_config: { effort: 'medium' },
     system: SYSTEM_RESEARCH,
     tools: [
-      { type: 'web_search_20260318', name: 'web_search', max_uses: 8 },
-      { type: 'web_fetch_20260318', name: 'web_fetch', max_uses: 6 },
+      // Kept small on purpose: every server-side step re-reads the whole context (first live run: 1M input tokens, $4.40).
+      { type: 'web_search_20260318', name: 'web_search', max_uses: 4 },
+      { type: 'web_fetch_20260318', name: 'web_fetch', max_uses: 2, max_content_tokens: 4000 },
     ],
   };
-  const messages = [{ role: 'user', content: `Store data (JSON, aggregated, last 30 days):\n${JSON.stringify(data)}\n\nResearch now and return your notes.` }];
+  const messages = [{ role: 'user', content: `Store brief (JSON):\n${JSON.stringify(researchBrief(data))}\n\nResearch now and return at most 25 short bullet notes.` }];
   const sources = new Map();
   const notes = [];
   let resp;
@@ -250,7 +267,7 @@ export async function writeReport(client, model, data, notes, meter) {
     messages: [{
       role: 'user',
       content: [
-        `STORE DATA (JSON, aggregated, last 30 days, prev = the 30 days before; rates are fractions, 0.012 = 1.2%):\n${JSON.stringify(data)}`,
+        `STORE DATA (JSON, aggregated, last 30 days, prev = the 30 days before; rates are fractions, 0.012 = 1.2%; seoAudit.robotsTxt already contains the verified verdict per crawler, trust it):\n${JSON.stringify({ ...data, catalog: (data.catalog || []).slice(0, 60), catalogSize: (data.catalog || []).length })}`,
         `RESEARCH NOTES:\n${notes.notes || '(none)'}`,
         `SOURCES FOUND:\n${notes.sources.map((s) => `- ${s.title}: ${s.url}`).join('\n') || '(none)'}`,
         'Write the report now, following the schema.',
